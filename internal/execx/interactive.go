@@ -11,13 +11,14 @@ import (
 )
 
 // Interactive is a terminal-owning command (editor, pager) matching Bubble Tea's ExecCommand.
-// It runs with the user's unmodified environment and no timeout.
+// It runs with the user's environment (plus SetEnv) and no timeout.
 type Interactive struct {
 	argv   []string
 	dir    string
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
+	env    []string
 }
 
 // NewInteractive prepares a user-chosen program ($EDITOR, $PAGER); Slurm tools are refused, they need a Runner.
@@ -54,6 +55,9 @@ func NewInteractiveChecked(ctx context.Context, p Policy, dir string, argv ...st
 // Argv returns the command line.
 func (c *Interactive) Argv() []string { return slices.Clone(c.argv) }
 
+// SetEnv sets the command's environment; nil keeps the inherited one.
+func (c *Interactive) SetEnv(env []string) { c.env = env }
+
 // SetStdin sets the command's standard input.
 func (c *Interactive) SetStdin(r io.Reader) { c.stdin = r }
 
@@ -67,6 +71,7 @@ func (c *Interactive) SetStderr(w io.Writer) { c.stderr = w }
 func (c *Interactive) Run() error {
 	cmd := exec.Command(c.argv[0], c.argv[1:]...)
 	cmd.Dir = c.dir
+	cmd.Env = c.env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.stdin, c.stdout, c.stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s: %w", filepath.Base(c.argv[0]), err)

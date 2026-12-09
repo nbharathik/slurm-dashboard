@@ -18,7 +18,8 @@ import (
 type Row struct {
 	ID     string
 	Cells  map[string]string
-	Indent int // child rows of a group are indented
+	Plain  map[string]string // cells as exported, where they differ from Cells
+	Indent int               // child rows of a group are indented
 	Muted  bool
 	// Heading marks a group's own row; it is not an item, so counts and scroll positions skip it.
 	Heading bool
@@ -60,7 +61,11 @@ func (t *Table) Export() (header []string, rows [][]string) {
 		}
 		row := make([]string, len(t.Cols))
 		for i, c := range t.Cols {
-			row[i] = strings.TrimSpace(ansi.Strip(r.Cells[c.ID]))
+			cell, ok := r.Plain[c.ID]
+			if !ok {
+				cell = r.Cells[c.ID]
+			}
+			row[i] = strings.TrimSpace(ansi.Strip(cell))
 		}
 		rows = append(rows, row)
 	}

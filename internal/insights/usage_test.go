@@ -65,24 +65,78 @@ func TestSummarise(t *testing.T) {
 		t.Errorf("by GPU type = %+v", s.ByGPUType)
 	}
 
-	// Waste counts completed jobs only.
+	// Waste counts every job that ran 30 minutes, or completed: CPU on jobs
+	// without GPUs, GPUs where utilisation is recorded, memory on completed
+	// jobs. Job 7 was cancelled with no CPU time recorded: not judged on CPU.
 	w := s.Waste
-	if !near(w.CPUHeld, 16+64+4) || !near(w.GPUHeld, 8) {
+	if !near(w.CPUHeld, 16+4+4) || !near(w.GPUHeld, 8+3) {
 		t.Errorf("held = %v CPU-h, %v GPU-h", w.CPUHeld, w.GPUHeld)
 	}
-	if w.CPUJobs != 3 || !near(w.IdleCPUHours, 8+48+0) {
-		t.Errorf("idle CPU = %d jobs, %v h; want 3 jobs, 56 h", w.CPUJobs, w.IdleCPUHours)
+	if w.CPUJobs != 3 || !near(w.IdleCPUHours, 8+0.4+0.4) {
+		t.Errorf("idle CPU = %d jobs, %v h; want 3 jobs, 8.8 h", w.CPUJobs, w.IdleCPUHours)
 	}
 	if w.MemJobs != 3 || !near(w.IdleMemGBh, (12288.0/1024)*2+(49152.0/1024)*4) {
 		t.Errorf("idle memory = %d jobs, %v GB-h", w.MemJobs, w.IdleMemGBh)
 	}
-	if w.GPUJobs != 1 || !near(w.IdleGPUHours, 4) {
-		t.Errorf("idle GPU = %d jobs, %v h; want 1 job, 4 h", w.GPUJobs, w.IdleGPUHours)
+	if w.GPUJobs != 2 || !near(w.IdleGPUHours, 4+2.7) {
+		t.Errorf("idle GPU = %d jobs, %v h; want 2 jobs, 6.7 h", w.GPUJobs, w.IdleGPUHours)
 	}
 
-	// The worst job is the 4-hour GPU job (48 idle CPU-hours + 4 idle GPU-hours).
-	if len(s.Worst) != 2 || s.Worst[0].Job.ID.Raw != "22" || !near(s.Worst[0].Hours(), 52) || len(s.Worst[0].Suggestions) == 0 {
+	// A GPU job's idle CPUs do not count: the worst is the CPU job (8 idle
+	// CPU-hours), then the GPU job (4 idle GPU-hours).
+	if len(s.Worst) != WorstJobs || s.Worst[0].Job.ID.Raw != "1" || !near(s.Worst[0].Hours(), 8) ||
+		s.Worst[1].Job.ID.Raw != "22" || !near(s.Worst[1].Hours(), 4) || len(s.Worst[0].Suggestions) == 0 {
 		t.Errorf("worst = %+v", s.Worst)
+	}
+}
+
+// A job cancelled after a few minutes is not judged; one that ran long is,
+// and a peak above the request without an OOM is file cache.
+func TestJudged(t *testing.T) {
+	short := job("1", model.StateCancelled, "cpu", 0.1, 8, 0, 4096, 0, 0, "", -1)
+	long := job("2", model.StateTimeout, "cpu", 2, 8, 0.1, 4096, 1024, 0, "", -1)
+	nodeFail := job("3", model.StateNodeFail, "cpu", 2, 8, 0.1, 4096, 1024, 0, "", -1)
+	if Judged(short) || !Judged(long) || Judged(nodeFail) {
+		t.Errorf("judged: short %v, long %v, node fail %v", Judged(short), Judged(long), Judged(nodeFail))
+	}
+	cache := job("4", model.StateCompleted, "cpu", 1, 1, 1, 1024, 3000, 0, "", -1)
+	oom := job("5", model.StateOOM, "cpu", 1, 1, 1, 1024, 3000, 0, "", -1)
+	if !MemCountsCache(cache) || MemCountsCache(oom) {
+		t.Error("MemCountsCache")
+	}
+	// Killed with SIGKILL at its limit: out of memory, not file cache.
+	killed := job("6", model.StateFailed, "cpu", 1, 1, 1, 1024, 1100, 0, "", -1)
+	killed.Signal = 9
+	if MemCountsCache(killed) || ExplainFailure(killed, "1000").Title != "Out of memory" {
+		t.Errorf("SIGKILL at the limit: cache %v, hint %q", MemCountsCache(killed), ExplainFailure(killed, "1000").Title)
+	}
+	if m, ok := MemUse(cache); !ok || m != 1 {
+		t.Errorf("MemUse(cache) = %v %v: counts as the whole request", m, ok)
+	}
+	if _, ok := MemUse(oom); ok {
+		t.Error("MemUse of a job that did not complete")
+	}
+}
+
+// A killed run often has no CPU time of its steps' children recorded: its
+// near-zero CPU says nothing.
+func TestKilledRunCPUUnknown(t *testing.T) {
+	killed := job("1", model.StateTimeout, "cpu", 2, 8, 0.001, 4096, 1024, 0, "", -1)
+	if cpu, _, ok := JobIdle(killed); ok || cpu != 0 {
+		t.Errorf("idle CPU of a killed run = %v %v", cpu, ok)
+	}
+	for _, s := range RightSize(killed) {
+		if s.What == "CPUs" {
+			t.Errorf("CPU advice from a killed run: %+v", s)
+		}
+	}
+	idle := job("2", model.StateTimeout, "cpu", 2, 8, 0.1, 4096, 1024, 0, "", -1)
+	if cpu, _, ok := JobIdle(idle); !ok || cpu == 0 {
+		t.Error("a killed run with measured CPU time is still judged")
+	}
+	done := job("3", model.StateCompleted, "cpu", 2, 8, 0.001, 4096, 1024, 0, "", -1)
+	if _, _, ok := JobIdle(done); !ok {
+		t.Error("a completed job is always judged")
 	}
 }
 

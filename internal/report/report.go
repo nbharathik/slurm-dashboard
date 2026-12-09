@@ -54,10 +54,15 @@ type Job struct {
 	Tasks      int        `json:"tasks"`
 	TotalCPUs  int        `json:"total_cpus"`
 	TotalGPUs  int        `json:"total_gpus"`
-	Priority   int64      `json:"priority"`
-	QueueRank  int        `json:"queue_rank,omitempty"`
-	QueueTotal int        `json:"queue_total,omitempty"`
-	Dependency string     `json:"dependency,omitempty"`
+	// In use is what running tasks hold; waiting is what pending tasks ask for.
+	CPUsInUse   int    `json:"cpus_in_use"`
+	GPUsInUse   int    `json:"gpus_in_use"`
+	CPUsWaiting int    `json:"cpus_waiting"`
+	GPUsWaiting int    `json:"gpus_waiting"`
+	Priority    int64  `json:"priority"`
+	QueueRank   int    `json:"queue_rank,omitempty"`
+	QueueTotal  int    `json:"queue_total,omitempty"`
+	Dependency  string `json:"dependency,omitempty"`
 }
 
 // FromJob converts a model job.
@@ -66,7 +71,7 @@ func FromJob(j model.Job) Job {
 	if nodes == nil {
 		nodes = []string{}
 	}
-	return Job{
+	r := Job{
 		ID: j.ID.Raw, ArrayJobID: j.ID.ArrayJobID, Task: j.ID.TaskSpec, Name: j.Name, User: j.User,
 		Account: j.Account, Partition: j.Partition, QOS: j.QOS, State: string(j.State), Reason: j.Reason,
 		TimeUsedS: int64(j.TimeUsed / time.Second), TimeLimitS: secs(j.TimeLimit), TimeLeftS: secs(j.TimeLeft),
@@ -75,6 +80,13 @@ func FromJob(j model.Job) Job {
 		Tasks: j.ID.Tasks(), TotalCPUs: j.TotalCPUs(), TotalGPUs: j.TotalGPUs(),
 		Priority: j.Priority, QueueRank: j.QueueRank, QueueTotal: j.QueueTotal, Dependency: j.Dependency,
 	}
+	switch j.State {
+	case model.StateRunning, model.StateCompleting, model.StateConfiguring:
+		r.CPUsInUse, r.GPUsInUse = r.TotalCPUs, r.TotalGPUs
+	case model.StatePending:
+		r.CPUsWaiting, r.GPUsWaiting = r.TotalCPUs, r.TotalGPUs
+	}
+	return r
 }
 
 // JobsDoc is the output of "sdash jobs --json".
@@ -91,6 +103,11 @@ type JobTotals struct {
 	Tasks int `json:"tasks"`
 	CPUs  int `json:"cpus"`
 	GPUs  int `json:"gpus"`
+
+	CPUsInUse   int `json:"cpus_in_use"`
+	GPUsInUse   int `json:"gpus_in_use"`
+	CPUsWaiting int `json:"cpus_waiting"`
+	GPUsWaiting int `json:"gpus_waiting"`
 }
 
 // Jobs builds the jobs document.
@@ -103,6 +120,10 @@ func Jobs(h Header, scope string, jobs []model.Job) JobsDoc {
 		out.Totals.Tasks += r.Tasks
 		out.Totals.CPUs += r.TotalCPUs
 		out.Totals.GPUs += r.TotalGPUs
+		out.Totals.CPUsInUse += r.CPUsInUse
+		out.Totals.GPUsInUse += r.GPUsInUse
+		out.Totals.CPUsWaiting += r.CPUsWaiting
+		out.Totals.GPUsWaiting += r.GPUsWaiting
 	}
 	return out
 }

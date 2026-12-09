@@ -19,6 +19,12 @@ func sortTransitions(ts []Transition) {
 // squeue's %m shows per CPU for --mem-per-cpu jobs) and queue ranks to
 // pending ones.
 func JoinJobs(jobs []model.Job, running []model.RunningJob, pending []parse.PendingJob) []model.Job {
+	return JoinJobsOwn(jobs, running, pending, nil)
+}
+
+// JoinJobsOwn is JoinJobs with the own job numbers of running array tasks
+// (squeue -o prints "13_1" where the cluster query prints "25").
+func JoinJobsOwn(jobs []model.Job, running []model.RunningJob, pending []parse.PendingJob, own map[string]string) []model.Job {
 	out := slices.Clone(jobs)
 	alloc := make(map[string]model.RunningJob, len(running))
 	for _, r := range running {
@@ -28,7 +34,11 @@ func JoinJobs(jobs []model.Job, running []model.RunningJob, pending []parse.Pend
 	for i := range out {
 		j := &out[i]
 		if j.State == model.StateRunning {
-			if r, ok := alloc[j.ID.Raw]; ok {
+			key := j.ID.Raw
+			if o, ok := own[key]; ok {
+				key = o
+			}
+			if r, ok := alloc[key]; ok {
 				*j = Allocated(*j, r)
 			}
 		}

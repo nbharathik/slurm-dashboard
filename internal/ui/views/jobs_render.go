@@ -173,6 +173,9 @@ func (v *Jobs) detailPanel(ctx *Context, j model.Job, w, h int) string {
 		if s := v.arrayLine(ctx, j); s != "" {
 			add(layout.Wrap(s, inner)...)
 		}
+		for _, l := range v.arrayLoadLines(ctx, j) {
+			add(layout.Wrap(l, inner)...)
+		}
 		for _, l := range never {
 			add(layout.Wrap(th.Crit.Render(l), inner)...)
 		}
@@ -181,6 +184,9 @@ func (v *Jobs) detailPanel(ctx *Context, j model.Job, w, h int) string {
 		}
 		if l := insights.TypicalWaitLine(ctx.Store.History.Data.Jobs, j.Partition); l != "" && len(never) == 0 {
 			add(layout.Wrap(th.Muted.Render(l), inner)...)
+		}
+		if l := pendingGPULine(ctx, j); l != "" {
+			add(layout.Wrap(th.Info.Render(l), inner)...)
 		}
 		if pf, ok := insights.PriorityFor(ctx.Store.Priorities.Data, j); ok {
 			add(layout.Wrap(th.Muted.Render("Priority ")+insights.PriorityLine(pf), inner)...)
@@ -202,6 +208,9 @@ func (v *Jobs) detailPanel(ctx *Context, j model.Job, w, h int) string {
 		if s := v.arrayLine(ctx, j); s != "" {
 			add(layout.Wrap(s, inner)...)
 		}
+		for _, l := range v.arrayLoadLines(ctx, j) {
+			add(layout.Wrap(l, inner)...)
+		}
 		if len(j.NodeList) > 1 {
 			var names []string
 			for _, n := range j.NodeList[:min(len(j.NodeList), maxCardNodes)] {
@@ -221,7 +230,16 @@ func (v *Jobs) detailPanel(ctx *Context, j model.Job, w, h int) string {
 			row("Time", components.Gauge(th, frac, gaugeWidth(inner))+" "+components.Percent(th, frac)+left)
 		}
 		mem := j.MemPerNodeMB * int64(max(j.Nodes, 1))
+		host, monitored := ctx.Store.GPU.Data.LiveUse(ownKey(ctx.Store, j), ctx.Now)
+		monitored = monitored && host.HasHost() && j.State == model.StateRunning
 		switch {
+		case monitored && host.RAMMB >= 0 && mem > 0:
+			row("Mem", hostMemLine(ctx, host, mem, inner))
+		case stat != nil && mem > 0 && stat.MaxRSSMB > mem:
+			// Above its request: file cache counts too, but it may also be heading for an OOM kill.
+			frac := float64(stat.MaxRSSMB) / float64(mem)
+			row("Mem", units.FormatMB(float64(stat.MaxRSSMB))+" of "+units.FormatMB(float64(mem))+"  "+components.Gauge(th, frac, gaugeWidth(inner)/2)+" "+components.Percent(th, frac)+
+				th.Muted.Render("  includes file cache; near the limit the job can still be killed"))
 		case stat != nil && mem > 0:
 			frac := float64(stat.MaxRSSMB) / float64(mem)
 			row("Mem", units.FormatMB(float64(stat.MaxRSSMB))+" of "+units.FormatMB(float64(mem))+"  "+components.Gauge(th, frac, gaugeWidth(inner)/2)+" "+components.Percent(th, frac))
@@ -230,16 +248,18 @@ func (v *Jobs) detailPanel(ctx *Context, j model.Job, w, h int) string {
 		case j.State == model.StateRunning:
 			row("Mem", th.Muted.Render("sampling "+th.Sym.Ellipsis))
 		}
+		avgCores := -1.0
 		if stat != nil && j.TimeUsed > 0 && j.CPUs > 0 {
-			cores := stat.TotalCPU.Seconds() / j.TimeUsed.Seconds()
-			row("CPU", fmt.Sprintf("%.1f of %d cores avg (%s)", cores, j.CPUs, components.Percent(th, cores/float64(j.CPUs))))
+			avgCores = stat.TotalCPU.Seconds() / j.TimeUsed.Seconds()
+		}
+		switch {
+		case monitored && host.Cores >= 0 && j.CPUs > 0:
+			row("CPU", hostCPULine(ctx, j, host, avgCores, inner))
+		case avgCores >= 0:
+			row("CPU", fmt.Sprintf("%.1f of %d cores avg (%s)", avgCores, j.CPUs, components.Percent(th, avgCores/float64(j.CPUs))))
 		}
 		if j.GPUs > 0 {
-			each := ""
-			if n := j.ID.Tasks(); n > 1 {
-				each = fmt.Sprintf(" per task, %d tasks", n)
-			}
-			row("GPU", gpuCount(j)+each+th.Muted.Render("  press g to sample"))
+			gpuRows(ctx, j, stat, inner, row)
 		}
 	}
 
@@ -316,6 +336,53 @@ func (v *Jobs) arrayLine(ctx *Context, j model.Job) string {
 		return ctx.Theme.Warn.Render(s)
 	}
 	return ctx.Theme.Muted.Render(s)
+}
+
+// arrayLoadLines says what one task asks for and what the array holds now
+// and waits for, for a task's card.
+func (v *Jobs) arrayLoadLines(ctx *Context, j model.Job) []string {
+	if !j.ID.IsArray() {
+		return nil
+	}
+	var useCPU, useGPU, waitCPU, waitGPU, tasks int
+	for _, m := range v.jobs {
+		if m.ID.ArrayJobID != j.ID.ArrayJobID || !m.ID.IsArray() {
+			continue
+		}
+		tasks += m.ID.Tasks()
+		switch m.State {
+		case model.StateRunning, model.StateCompleting:
+			useCPU += m.TotalCPUs()
+			useGPU += v.held(m).TotalGPUs()
+		case model.StatePending:
+			waitCPU += m.TotalCPUs()
+			waitGPU += m.TotalGPUs()
+		}
+	}
+	if tasks < 2 {
+		return nil
+	}
+	one := j
+	one.ID.TaskSpec = ""
+	th := ctx.Theme
+	out := []string{th.Muted.Render("Each task: ") + requested(one)}
+	load := func(c, g int) string {
+		if g > 0 {
+			return fmt.Sprintf("%s, %s", plural(g, "GPU"), plural(c, "CPU"))
+		}
+		return plural(c, "CPU")
+	}
+	var parts []string
+	if useCPU > 0 {
+		parts = append(parts, th.Muted.Render("In use: ")+load(useCPU, useGPU))
+	}
+	if waitCPU > 0 {
+		parts = append(parts, th.Muted.Render("Waiting: ")+load(waitCPU, waitGPU))
+	}
+	if len(parts) > 0 {
+		out = append(out, strings.Join(parts, th.Muted.Render(" "+th.Sym.Separator+" ")))
+	}
+	return out
 }
 
 // maxCardNodes is how many node names the job card lists.

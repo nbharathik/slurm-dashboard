@@ -108,6 +108,14 @@ warn_waste = false
 
 [gpu_names]
 nvidia_h200_nvl = "H200"
+
+[utilisation]
+prometheus_url = "https://mon.example.org:9090/"
+job_label = "slurmjobid"
+retention_days = 14
+
+[utilisation.vram_gib]
+rtx = 24.0
 `
 	cfg, issues := Parse([]byte(src), testEnv)
 	if len(issues) != 0 {
@@ -118,12 +126,89 @@ nvidia_h200_nvl = "H200"
 		NotifyCommand: "notify-send done", Shell: "ssh", HidePartitions: []string{"login", "debug"},
 		ClusterName: "birch", StorageWarn: 80, StorageCrit: 95, WarnTimeLeft: "30m", WarnWaste: false, Layout: "detailed", Confirm: ConfirmDestructive,
 		GPUNames: map[string]string{"nvidia_h200_nvl": "H200"}, Storage: []StorageEntry{},
+		Utilisation: Utilisation{
+			PrometheusURL: "https://mon.example.org:9090", MemMetric: DefaultMemMetric, UtilMetric: DefaultUtilMetric,
+			CPUMetric: DefaultCPUMetric, RAMMetric: DefaultRAMMetric,
+			JobLabel: "slurmjobid", HostLabel: "hostname", GPULabel: "gpuid", UtilKind: "rate", MemUnit: "bytes", CPUUnit: "auto",
+			RetentionDays: 14, VRAMGiB: map[string]float64{"rtx": 24},
+		},
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("cfg = %+v\nwant  %+v", cfg, want)
 	}
 	if !cfg.Intervals().Manual {
 		t.Error("manual refresh not applied")
+	}
+}
+
+// Bad [utilisation] values fall back: no monitoring rather than a wrong one.
+func TestUtilisationValidation(t *testing.T) {
+	src := `[utilisation]
+prometheus_url = "https://user:secret@mon.example.org"
+ca_file = "relative.pem"
+mem_metric = "bad metric"
+job_label = "bad-label"
+retention_days = 0
+
+[utilisation.vram_gib]
+h200 = -1.0
+`
+	cfg, issues := Parse([]byte(src), testEnv)
+	if len(issues) != 6 {
+		t.Fatalf("want 6 issues, got %v", issues)
+	}
+	def := Default().Utilisation
+	u := cfg.Utilisation
+	if u.PrometheusURL != "" || u.CAFile != "" || u.MemMetric != def.MemMetric || u.JobLabel != def.JobLabel || u.RetentionDays != def.RetentionDays || len(u.VRAMGiB) != 0 {
+		t.Errorf("utilisation = %+v", u)
+	}
+	if cfg, _ := Parse([]byte(`[utilisation]
+prometheus_url = "ftp://mon"`), testEnv); cfg.Utilisation.PrometheusURL != "" {
+		t.Error("only http and https are used")
+	}
+	if cfg, _ := Parse([]byte(`[utilisation]
+prometheus_url = "https://mon/?x=1"`), testEnv); cfg.Utilisation.PrometheusURL != "" {
+		t.Error("a query string would end up in every request")
+	}
+}
+
+func TestExporterSettings(t *testing.T) {
+	cfg, issues := Parse([]byte(`[utilisation]
+host_label = "Hostname"
+gpu_label = "gpu"
+util_kind = "percent"
+mem_unit = "mib"
+cpu_unit = "nanoseconds"
+cpu_metric = ""
+ram_metric = ""
+`), testEnv)
+	u := cfg.Utilisation
+	if len(issues) != 0 || u.HostLabel != "Hostname" || u.GPULabel != "gpu" || u.UtilKind != "percent" || u.MemUnit != "mib" || u.CPUUnit != "nanoseconds" || u.CPUMetric != "" || u.RAMMetric != "" {
+		t.Errorf("utilisation = %+v, issues %v", u, issues)
+	}
+	cfg, issues = Parse([]byte(`[utilisation]
+host_label = "bad-label"
+util_kind = "ratio"
+mem_unit = "gb"
+cpu_unit = "ms"
+`), testEnv)
+	def := Default().Utilisation
+	u = cfg.Utilisation
+	if len(issues) != 4 || u.HostLabel != def.HostLabel || u.UtilKind != def.UtilKind || u.MemUnit != def.MemUnit || u.CPUUnit != def.CPUUnit {
+		t.Errorf("utilisation = %+v, issues %v", u, issues)
+	}
+}
+
+func TestPlainHTTPMonitoringWarns(t *testing.T) {
+	for url, want := range map[string]bool{"http://mon.example.org:9090": true, "http://localhost:9090": false, "http://127.0.0.1:9090": false, "https://mon.example.org": false} {
+		cfg, issues := Parse([]byte("[utilisation]\nprometheus_url = \""+url+"\"\n"), testEnv)
+		warned := false
+		for _, i := range issues {
+			warned = warned || (i.Key == "utilisation.prometheus_url" && i.Level == Warning)
+		}
+		if warned != want || cfg.Utilisation.PrometheusURL == "" {
+			t.Errorf("%s: warned %v, url %q", url, warned, cfg.Utilisation.PrometheusURL)
+		}
 	}
 }
 

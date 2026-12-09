@@ -14,6 +14,7 @@ var jobsFormat = parse.JobsFormat()
 
 const (
 	clusterFormat   = "JobID:48,UserName:48,Partition:64,NumNodes:8,NodeList:1024,EndTime:24,tres-alloc:1024"
+	arrayOwnFormat  = "JobID:48,ArrayJobID:48,ArrayTaskID:48"
 	queueRankFormat = "JobID:48,Partition:64,PriorityLong:24"
 	startFormat     = "JobID:48,StartTime:24,SchedNodes:256,Reason:64"
 	sstatFields     = "JobID,NTasks,MaxRSS,AveRSS,AveCPU,TRESUsageInTot"
@@ -60,6 +61,16 @@ func (c Commands) Cluster(partitions []string) []string {
 		argv = append(argv, "-p", strings.Join(partitions, ","))
 	}
 	return argv
+}
+
+// ArrayOwn lists the user's running jobs with their own number, array base
+// and task, to join array tasks to what the cluster allocated them.
+func (c Commands) ArrayOwn() []string {
+	user := "--me"
+	if !c.Caps.HasMe && c.Caps.Major != 0 {
+		return []string{"squeue", "-u", c.User, "-h", "-t", "RUNNING", "-O", arrayOwnFormat}
+	}
+	return []string{"squeue", user, "-h", "-t", "RUNNING", "-O", arrayOwnFormat}
 }
 
 // QueueRank lists pending jobs in the given partitions.

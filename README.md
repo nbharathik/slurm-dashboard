@@ -21,9 +21,18 @@ sdash --demo   # try it on a simulated cluster
 Installs one executable (under 20 MiB) in `~/.local/bin`, without root, Go or a
 source checkout. Install once on a login node; compute nodes need nothing.
 Downloads are checked against SHA-256. See [installation](docs/install.md) for
-PATH, offline setup and `sdash update`.
+PATH and offline setup.
 
 Press `?` for help, `,` for settings and `q` to quit.
+
+## Update
+
+```sh
+sdash update
+```
+
+This installs the latest release in place and keeps your settings.
+`sdash update --check` only tells you whether a newer version exists.
 
 ## Features
 
@@ -31,6 +40,9 @@ Press `?` for help, `,` for settings and `q` to quit.
   and a start estimate from the scheduler.
 - **Waste:** CPU, memory and GPU time your jobs held but did not use, and a
   rerun with right-sized resources.
+- **GPU use:** bars for how busy your jobs keep their GPUs and how much GPU
+  memory they use, per GPU, with a smaller GPU that would do. Reads Slurm
+  accounting or a Prometheus with slurm-job-exporter.
 - **Free capacity:** CPUs, memory and GPUs per partition and node.
 - **Attention:** failed and out-of-memory jobs, jobs near their time limit and
   nearly full quotas.

@@ -62,6 +62,9 @@ func TestSchedulerTabSetting(t *testing.T) {
 		t.Fatalf("after turning it on: %d tabs, on %s", len(a.views), a.views[a.tab].Name())
 	}
 	press(a, "7")
+	if a.views[a.tab].Name() != model.TabScheduler {
+		t.Fatalf("7 opened %s", a.views[a.tab].Name())
+	}
 	cfg.SchedulerTab = false
 	a.applyConfig(cfg)
 	if len(a.views) != len(model.Tabs) || a.views[a.tab].Name() != model.TabOverview {

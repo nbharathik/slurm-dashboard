@@ -21,7 +21,7 @@ func (a *app) watchStatus(ctx context.Context, w io.Writer, rt *slurmRuntime, ev
 	check := a.quotas(rt.cfg, rt.sources.Cmd.User)
 	// A watch refreshes on its own even with refresh = "manual".
 	live := state.NewIntervals(intervalMap(rt.cfg.Intervals()))
-	addCollectors(sched, rt.sources, rt.store.Site, live, vs, func(ctx context.Context) ([]model.Quota, error) { return check(ctx), nil })
+	addCollectors(sched, rt.sources, rt.store.Site, live, vs, func(ctx context.Context) ([]model.Quota, error) { return check(ctx), nil }, nil)
 	sched.SetVisible(model.TabOverview)
 	sched.Start(ctx)
 

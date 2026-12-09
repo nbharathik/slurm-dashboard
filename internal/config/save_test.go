@@ -47,6 +47,12 @@ func TestSetLine(t *testing.T) {
 			"cluster_name = \"c\"   # name\n",
 		},
 		{
+			"a bracket line inside a multi-line string is not a table",
+			"notify_command = \"\"\"\n[ \"$S\" = F ] && x\n\"\"\"\n\n[gpu_names]\na = \"b\"\n",
+			"theme", `"dark"`,
+			"notify_command = \"\"\"\n[ \"$S\" = F ] && x\n\"\"\"\n\ntheme = \"dark\"\n\n[gpu_names]\na = \"b\"\n",
+		},
+		{
 			"no trailing newline",
 			"ascii = true",
 			"mouse", "false",

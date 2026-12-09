@@ -358,6 +358,7 @@ func (a *App) execShell(j model.Job, node, ownID string) tea.Cmd {
 		a.setFlash(err.Error(), true)
 		return nil
 	}
+	cmd.SetEnv(a.opt.ShellEnv)
 	a.opt.Log.Info("interactive", "argv", execx.Key(argv))
 	a.setFlash("Opening "+execx.Key(argv), false)
 	return tea.Exec(cmd, func(err error) tea.Msg { return execDoneMsg{what: "shell", err: err} })

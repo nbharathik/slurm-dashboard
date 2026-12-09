@@ -8,6 +8,7 @@
       "TotalCPU": 0,
       "GPUUtil": 0,
       "HasGPUUtil": false,
+      "GPUMemMB": 0,
       "At": "0001-01-01T00:00:00Z"
     },
     "184": {
@@ -18,6 +19,7 @@
       "TotalCPU": 0,
       "GPUUtil": 0,
       "HasGPUUtil": false,
+      "GPUMemMB": 0,
       "At": "0001-01-01T00:00:00Z"
     }
   },

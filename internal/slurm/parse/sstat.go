@@ -2,7 +2,6 @@ package parse
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +19,7 @@ type sstatRow struct {
 	aveCPU  time.Duration
 	gpuUtil float64
 	hasUtil bool
+	gpuMem  int64
 }
 
 func parseSstatRow(w *warnings, n int, line string) (sstatRow, bool) {
@@ -52,8 +52,11 @@ func parseSstatRow(w *warnings, n int, line string) (sstatRow, bool) {
 	}
 	if u, ok := tres["gres/gpuutil"]; ok {
 		if v, err := strconv.ParseFloat(u, 64); err == nil && v >= 0 {
-			r.gpuUtil, r.hasUtil = math.Min(v/100, 1), true
+			r.gpuUtil, r.hasUtil = v/100, true // summed over the job's GPUs
 		}
+	}
+	if m, ok := tres["gres/gpumem"]; ok {
+		r.gpuMem, _ = units.MemMB(m, 0)
 	}
 	if fe.err != nil {
 		w.add(n, line, "%v", fe.err)
@@ -72,6 +75,7 @@ func (s *sstatRow) foldInto(stat *model.JobStat) {
 	if s.hasUtil {
 		stat.GPUUtil, stat.HasGPUUtil = max(stat.GPUUtil, s.gpuUtil), true
 	}
+	stat.GPUMemMB = max(stat.GPUMemMB, s.gpuMem)
 }
 
 // Sstat parses "sstat -a -n -P -j <id>" into one JobStat, or nil without steps.

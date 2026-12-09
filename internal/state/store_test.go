@@ -70,6 +70,19 @@ func TestJoinJobsRealCluster(t *testing.T) {
 	}
 }
 
+// A running array task is "13_1" in the jobs query and 25 in the cluster
+// query; the own-number map joins them, so its --gpus GPUs show.
+func TestJoinArrayTaskByOwnNumber(t *testing.T) {
+	jobs := []model.Job{{ID: model.JobID{Raw: "13_1", ArrayJobID: 13, TaskSpec: "1"}, State: model.StateRunning, GPUs: 0}}
+	running := []model.RunningJob{{ID: model.JobID{Raw: "25"}, GPUs: 2}}
+	if got := JoinJobsOwn(jobs, running, nil, nil)[0].GPUs; got != 0 {
+		t.Fatalf("joined without the own number: %d", got)
+	}
+	if got := JoinJobsOwn(jobs, running, nil, map[string]string{"13_1": "25"})[0].GPUs; got != 2 {
+		t.Fatalf("array task GPUs = %d, want the allocated 2", got)
+	}
+}
+
 // A job submitted to two partitions is ranked against every job in each,
 // and both ways of building the list agree.
 func TestQueueRanksMultiPartition(t *testing.T) {
@@ -318,6 +331,7 @@ func TestApplyEverySource(t *testing.T) {
 		{"limits", []model.LimitScope{}, func() bool { return s.Limits.Has }},
 		{"mystats", map[string]model.JobStat{}, func() bool { return s.MyStats.Has }},
 		{"storage", []model.Quota{}, func() bool { return s.Storage.Has }},
+		{"arrayown", map[string]string{}, func() bool { return s.ArrayOwn.Has }},
 	}
 	for _, c := range cases {
 		s.Apply(Update{Source: c.source, At: now, Data: c.data})

@@ -5,6 +5,158 @@ and the project uses [Semantic Versioning](https://semver.org/). Command-line
 flags, `--json` output (`"schema": 1`) and config keys stay compatible within
 0.x; new JSON fields may be added.
 
+## [0.3.1] - 2026-12-08
+
+See what your jobs really use: GPU busy time, GPU memory, CPU and RAM, as
+bars and plain figures, on the job card and in Usage.
+
+Update with `sdash update`, or install fresh with
+`curl -fsSL https://raw.githubusercontent.com/nbharathik/slurm-dashboard/main/install.sh | sh`.
+
+### Added
+
+- **GPU use on the job card**, without pressing `g`:
+  - GPU busy time as a bar (now and peak)
+  - GPU memory at its peak against the GPU's size
+  - one small bar per GPU, naming the GPUs doing nothing
+  - a smaller GPU type that would hold the peak
+
+  A **GPU USE** column on the Jobs tab shows the same at a glance. A pending
+  GPU job's card says what earlier runs of the same name peaked at.
+- **GPU use from monitoring**: `[utilisation] prometheus_url` points sdash
+  at a Prometheus with per-job GPU metrics.
+  - Only your own job IDs are sent, and only for the home cluster: never
+    under `--profile` or `--demo`.
+  - Certificates are checked; use `ca_file` for a site CA. A plain `http`
+    address to another host gets a warning and never goes through a proxy.
+  - Queries run one at a time, about once a minute while Jobs or Usage is
+    open.
+  - Other exporters: `job_label`, `host_label`, `gpu_label`, `util_kind`,
+    `mem_unit` and `cpu_unit`; docs/config.md has examples.
+  - A GPU counts as unused only when the job's own series show no memory
+    and no activity; no series at all reads as no data.
+
+  Without it, sdash reads `gres/gpuutil` and `gres/gpumem` from Slurm
+  accounting where the site records them. Administrators can set it once in
+  `/etc/sdash/config.toml`.
+- **GPU alerts** (with `warn_waste`):
+  - a GPU never touched after 3 minutes
+  - a GPU never more than 20% busy
+  - a big GPU whose memory stays under a quarter full, with a smaller type
+    that would do
+- **Usage tab**:
+  - `g` groups runs by job name and GPU type, most idle first; `enter` lists
+    a group's runs.
+  - A GPUs line sums GPU-hours by type and how busy they were.
+- `sdash utilisation` (`util`): your running jobs' GPU use, and finished GPU
+  jobs grouped by name and GPU type with their idle GPU-hours; `--json`.
+- **CPU and memory over time from monitoring** (`cpu_metric`, `ram_metric`,
+  slurm-job-exporter names by default). Usage and the job card show both
+  average and peak; Slurm alone keeps only the CPU average and the memory
+  peak.
+
+### Changed
+
+- **Usage tab names each figure:**
+  - Headers read `CPU avg`, `RAM peak` (`22 of 32G`), `GPU avg` and
+    `VRAM peak` (`62 of 80G`).
+  - They turn to `avg/peak` once monitoring has the other figure.
+  - From 140 columns a bar (solid average, shaded peak) sits beside each
+    figure.
+  - A legend under the table explains both.
+  - A GPU job's CPU, and RAM above the request (file cache), are grey.
+- **Idle time counts more jobs:** every job that ran 30 minutes counts, not
+  only completed ones, so cancelled and timed-out runs show what they held.
+  `usage --json` `waste.*` counts the same jobs. A run cut short with almost
+  no CPU time recorded is not judged on its CPUs, since Slurm may have
+  missed it.
+- **GPU sizes:** A100, V100 and MI250X without a size in the type name have
+  an unknown memory size (set it with `[utilisation.vram_gib]`). A smaller
+  GPU is only suggested among whole GPUs in partitions you can use, and
+  never from accounting's total split over several GPUs.
+- **Arrays show what runs, apart from what waits:**
+  - A folded array row shows what its running tasks hold, and `WHERE`
+    starts with `+60 waiting`. Before, it multiplied each task's request by
+    every task, pending ones included ("64 GPU" while 4 tasks ran).
+  - Queue group headings do the same (`2 GPU 28 CPU`, then
+    `+11 GPU 88 CPU waiting`); a group that only waits shows what it asks for.
+  - `sdash queue` headings read `in use ... , waiting ...`.
+  - `jobs --json` and `queue --json` gain `cpus_in_use`, `gpus_in_use`,
+    `cpus_waiting` and `gpus_waiting` per job and in the totals.
+  - The job card of an array task says what each task asks for, what is in
+    use and what waits.
+- **Running array tasks** get their own job numbers from one extra
+  `squeue --me` call when the set of running tasks changes. They now show the
+  GPUs they hold (`--gpus` arrays too) and live GPU use from monitoring.
+  GPU alerts are one per array, not one per task.
+- **GPU jobs judged by their GPUs:** not by their CPUs, so their CPU bar is
+  grey rather than coloured as waste.
+- **Memory above the request:** a peak above the request without an
+  out-of-memory kill shows in grey (Usage) or as file cache (job card), not
+  as a shortage.
+
+### Fixed
+
+- **Scheduler timer reuse:** the scheduler keeps its timer when nudged
+  instead of starting a new one. This removes a test race and an unread
+  timer per nudge.
+- **Release builds use Go 1.26.8:** earlier releases were built with Go
+  1.26.0 and missed its security fixes.
+- **Untrusted config files:** `notify_command`, `[profiles]`, storage
+  commands and the monitoring address are dropped in any letter case, not
+  only lower case.
+- **After upgrading sdash** the cached cluster settings are read again, so
+  GPU accounting is found at once instead of after a day. A Slurm change
+  without a new sdash can still take up to a day to show.
+- **A cancelled start** (Ctrl+C, a dropped SSH session) no longer caches
+  missing Slurm tools for a day.
+- **GPU busy from Slurm accounting** is per GPU: a 4-GPU job at 20% each
+  reads 20%, not 80%.
+- **A SIGKILL at the memory limit** counts as out of memory everywhere,
+  not as file cache.
+- **Monitoring problems are shown:** an unreadable `ca_file` is named on the
+  job card and in `sdash util`; when monitoring fails, `util` says which
+  source it used instead (`monitoring_failed` in `--json`).
+- **A GPU that did not report** shows `-`, not "not used", and MIG slices
+  show `n/a` busy in the GPU USE column, as on the card.
+- **Text from the monitoring server** (errors, host and GPU names) is
+  cleaned of terminal control sequences.
+- `sdash record` keeps the `PriorityFlags`, `AccountingStorageTRES` and
+  `GresTypes` lines it reads, and `--anonymize` also hides Slurm's own
+  cluster name when `cluster_name` is set.
+- **Config files from several layers:**
+  - `insecure_tls` and `ca_file` apply only to the file that set the
+    `prometheus_url` they sit with.
+  - Keys that differ only in case are one key, so your `Theme` beats the
+    site's `theme`.
+  - `storage_warn` and `storage_crit` are checked once merged, and one bad
+    `hide_partitions` entry no longer drops the whole list.
+  - `sdash config` names the file a kept value came from and shows a
+    `utilisation` row. `config init` lists every `[utilisation]` key.
+  - A `prometheus_url` ending in `#`, a `vram_gib` of `nan`, and metric or
+    label names that PromQL cannot use are refused.
+  - Saving a setting no longer writes into a multi-line `notify_command`.
+  - Every link in a config symlink chain must be safe, not just the end.
+- **Start-up:** `--demo` never falls back to the real cluster when `$HOME`
+  is unset; `$SDASH_CONFIG` works without `$HOME`; `--profile` never writes
+  caches in the current directory; the profile's `SLURM_CONF` also reaches
+  the `t` shell, completion and the notify hook; `sdash doctor` rejects an
+  unknown `--profile`; a profile without `cluster_name` shows Slurm's name;
+  caches are kept per `SLURM_CONF`; a dropped SSH session stops running
+  Slurm commands.
+- **Shared Prometheus servers:** the new optional `[utilisation] match`
+  (for example `cluster="birch"`) keeps other clusters' job numbers out;
+  `ca_file` must not be writable by others.
+- `sdash doctor` has a `GPU use` line naming the source (the monitoring host
+  is not printed).
+
+### Known limits
+
+- Pending jobs that ask with `--gpus` or `--mem-per-cpu` can show no GPUs or
+  memory request until they start.
+- Without monitoring, running array tasks get no GPU figures until they
+  finish, and they are not checked for idle CPUs or memory.
+
 ## [0.3.0] - 2026-11-20
 
 Lighter on the login node, more accurate numbers, safer defaults.
@@ -259,6 +411,7 @@ The first release.
 - Signed releases (cosign), SBOMs, build provenance, pinned GitHub Actions;
   `install.sh` and `sdash update` check checksums and signatures.
 
+[0.3.1]: https://github.com/nbharathik/slurm-dashboard/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nbharathik/slurm-dashboard/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/nbharathik/slurm-dashboard/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/nbharathik/slurm-dashboard/compare/v0.1.1...v0.1.2

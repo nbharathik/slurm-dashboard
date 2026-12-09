@@ -164,6 +164,26 @@ func TestSstatProbeUsesRunner(t *testing.T) {
 	}
 }
 
+// A cache from a release that read fewer settings is refetched at once.
+func TestClusterInfoRefetchesAfterUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+	old := infoCache{Version: 3, Name: "mycluster", Settings: map[string]string{"AccountingStorageType": "accounting_storage/slurmdbd"}, SetAt: now.Add(-time.Hour)}
+	if err := writeJSON(cachePath(dir, "clusterinfo.json"), old); err != nil {
+		t.Fatal(err)
+	}
+	f := probeFake("slurm 24.11.1")
+	f.Set(Config(), execx.FakeResponse{Stdout: []byte("ClusterName = mycluster\nAccountingStorageType = accounting_storage/slurmdbd\nJobAcctGatherType = jobacct_gather/cgroup\nAccountingStorageTRES = cpu,mem,gres/gpu,gres/gpumem,gres/gpuutil\n")})
+	info, err := ClusterInfo(context.Background(), f, dir, now)
+	if err != nil || !info.GPUAccounting() {
+		t.Fatalf("old cache was used: %+v %v", info, err)
+	}
+	n := len(f.Calls())
+	if info, _ := ClusterInfo(context.Background(), f, dir, now.Add(time.Minute)); !info.GPUAccounting() || len(f.Calls()) != n {
+		t.Fatal("the new cache must be used")
+	}
+}
+
 func TestClusterInfoCache(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)

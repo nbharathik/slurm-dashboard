@@ -216,13 +216,52 @@ func TestMergedCommands(t *testing.T) {
 	}
 }
 
+func TestUtilisationCommand(t *testing.T) {
+	out, errOut, code := demoRun(t, "util")
+	if code != ExitOK {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	wantAll(t, "utilisation", out, "GPU use from Slurm accounting", "Running now:", "GPU NOW/PEAK", "VRAM GiB PEAK/OF",
+		"Finished GPU jobs, last 7 days", "IDLE GPU-H", "GPU % AVG/PEAK", "By GPU type", "H200 NVL")
+
+	out, _, _ = demoRun(t, "utilisation", "--json", "--days", "30")
+	var doc struct {
+		Schema  int    `json:"schema"`
+		User    string `json:"user"`
+		Source  string `json:"gpu_source"`
+		Days    int    `json:"days"`
+		Running []struct {
+			ID   string   `json:"id"`
+			GPUs int      `json:"gpus"`
+			Util *float64 `json:"gpu_busy_now"`
+		} `json:"running"`
+		Past []struct {
+			Name   string   `json:"name"`
+			Jobs   int      `json:"jobs"`
+			Wasted *float64 `json:"idle_gpu_hours"`
+		} `json:"past"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("bad JSON: %v\n%s", err, out)
+	}
+	gpuRunning := 0
+	for _, j := range doc.Running {
+		if j.GPUs > 0 && j.Util != nil {
+			gpuRunning++
+		}
+	}
+	if doc.Schema != 1 || doc.User == "" || doc.Source != "accounting" || doc.Days != 30 || gpuRunning == 0 || len(doc.Past) == 0 || doc.Past[0].Wasted == nil {
+		t.Errorf("doc = %+v", doc)
+	}
+}
+
 func TestUsageCommand(t *testing.T) {
 	out, errOut, code := demoRun(t, "usage")
 	if code != ExitOK {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	wantAll(t, "usage", out, "Your jobs over the last 7 days: 7 finished", "Outcomes", "Failed", "Hours", "CPU ",
-		"H200 NVL", "Wasted", "CPU idle", "GPU idle", "Least efficient completed jobs", "--time=",
+		"H200 NVL", "Wasted", "CPU idle", "GPU idle", "Least efficient jobs", "--time=",
 		"Limits", "you in lab-you", "GPUs in use", "longest job", "Priority", "fairshare 0.48", "over your share", "job 4105 pending")
 
 	out, _, _ = demoRun(t, "usage", "--json")

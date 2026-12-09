@@ -18,7 +18,7 @@ func TestRegistryCoversEverySource(t *testing.T) {
 		}
 		seen[name] = true
 	}
-	for _, name := range []string{"myjobs", "alljobs", "cluster", "queuerank", "nodes", "partitions", "reservations", "jobdetail", "history", "fairshare", "sprio", "limits", "mystats", "storage", "groups", "sdiag"} {
+	for _, name := range []string{"myjobs", "alljobs", "cluster", "queuerank", "nodes", "partitions", "reservations", "jobdetail", "history", "fairshare", "sprio", "limits", "mystats", "storage", "groups", "sdiag", "gpuuse"} {
 		if !seen[name] {
 			t.Errorf("source %s is not registered", name)
 		}

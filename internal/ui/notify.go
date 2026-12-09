@@ -184,14 +184,17 @@ func (a *App) deliver(events []notify.Event) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// warnNotices announces each time-limit and idle-job alert once, like a job
-// end but without running notify_command.
+// warnNotices announces each time-limit, idle-job and GPU alert once, like a
+// job end but without running notify_command.
 func (a *App) warnNotices() tea.Cmd {
 	// Forget warnings about jobs that left the queue, so the set stays small.
 	if len(a.warned) > 0 {
 		live := make(map[string]bool, len(a.st.MyJobs.Data))
 		for _, j := range a.st.MyJobs.Data {
 			live[j.ID.Raw] = true
+			if j.ID.IsArray() {
+				live[strconv.FormatUint(j.ID.ArrayJobID, 10)] = true
+			}
 		}
 		for k := range a.warned {
 			if _, id, ok := strings.Cut(k, ":"); ok && !live[id] {
@@ -201,7 +204,7 @@ func (a *App) warnNotices() tea.Cmd {
 	}
 	var fresh []model.Alert
 	for _, al := range a.st.Alerts(a.now(), a.state.Dismissed) {
-		if (al.Kind == "timelimit" || al.Kind == "waste") && !a.warned[al.Key] {
+		if (al.Kind == "timelimit" || al.Kind == "waste" || strings.HasPrefix(al.Kind, "gpu-")) && !a.warned[al.Key] {
 			if a.warned == nil {
 				a.warned = map[string]bool{}
 			}
@@ -219,8 +222,11 @@ func (a *App) warnNotices() tea.Cmd {
 	}
 	a.setFlash(text, false)
 	title := "Job nearly out of time"
-	if last.Kind == "waste" {
+	switch {
+	case last.Kind == "waste":
 		title = "Job leaves resources idle"
+	case strings.HasPrefix(last.Kind, "gpu-"):
+		title = "Job leaves its GPU idle"
 	}
 	seq := notify.NoticeSequences(notifyMethods, title, last.Message, a.opt.Getenv("TMUX") != "")
 	return tea.Raw(seq)

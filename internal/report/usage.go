@@ -87,7 +87,9 @@ type UsageGPUType struct {
 	Hours   float64 `json:"gpu_hours"`
 }
 
-// UsageWaste is what completed jobs did not use; *_jobs give each figure's coverage, idle GPU is null without GPU accounting.
+// UsageWaste is what judged jobs did not use (completed ones, and others
+// after 30 minutes); *_jobs give each figure's coverage. CPU counts CPU-only
+// jobs, memory completed ones; idle GPU is null without GPU figures.
 type UsageWaste struct {
 	CPUJobs      int      `json:"cpu_jobs"`
 	CPUHeldHours float64  `json:"cpu_hours_held"` // by those jobs

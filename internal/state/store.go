@@ -2,6 +2,7 @@
 package state
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -23,14 +24,18 @@ type Source[T any] struct {
 
 func (s *Source[T]) apply(u Update) bool {
 	s.Tried, s.Took, s.Err = u.At, u.Took, u.Err
-	if u.Err != nil {
+	var partial *PartialError
+	if u.Err != nil && !errors.As(u.Err, &partial) {
 		return false
 	}
 	v, ok := u.Data.(T)
 	if !ok {
 		return false
 	}
-	s.Data, s.Has, s.At = v, true, u.At
+	s.Data, s.Has = v, true
+	if u.Err == nil {
+		s.At = u.At
+	}
 	return true
 }
 
@@ -97,6 +102,7 @@ type Store struct {
 	AllJobs      Source[[]model.Job]
 	Cluster      Source[ClusterData]
 	QueueRank    Source[[]parse.PendingJob]
+	ArrayOwn     Source[map[string]string] // running array task ID ("13_1") to its own job number
 	Nodes        Source[[]model.Node]
 	Partitions   Source[[]model.Partition]
 	Reservations Source[[]model.Reservation]
@@ -109,6 +115,16 @@ type Store struct {
 	Storage      Source[[]model.Quota]
 	Groups       Source[[]string]
 	Sched        Source[model.SchedStats]
+	GPU          Source[GPUData]
+
+	// GPUBackend is where GPU use comes from: GPUFromMonitoring,
+	// GPUFromAccounting or "" for nowhere. VRAMGiB overrides the memory
+	// size per GPU type.
+	GPUBackend string
+	VRAMGiB    map[string]float64
+	// GPUSetupErr is why configured monitoring is not used (an unreadable
+	// ca_file, say).
+	GPUSetupErr error
 
 	prevJobs map[string]model.Job
 	havePrev bool
@@ -206,7 +222,7 @@ func (s *Store) Alerts(now time.Time, dismissed map[string]time.Time) []model.Al
 	return insights.Compute(insights.Input{
 		Now:          now,
 		UID:          s.UID,
-		MyJobs:       JoinJobs(s.MyJobs.Data, s.Cluster.Data.Jobs, nil), // allocated GPUs and memory
+		MyJobs:       JoinJobsOwn(s.MyJobs.Data, s.Cluster.Data.Jobs, nil, s.ArrayOwn.Data), // allocated GPUs and memory
 		Nodes:        s.Nodes.Data,
 		Partitions:   s.Partitions.Data,
 		Reservations: s.Reservations.Data,
@@ -220,6 +236,10 @@ func (s *Store) Alerts(now time.Time, dismissed map[string]time.Time) []model.Al
 		Stats:        s.MyStats.Data,
 		StatsAt:      s.MyStats.At,
 		Waste:        s.WarnWaste,
+		GPU:          s.GPU.Data.FreshLive(now),
+		Own:          s.ArrayOwn.Data,
+		VRAM:         s.VRAMGiB,
+		FitTypes:     s.FitGPUTypes(),
 	})
 }
 

@@ -104,12 +104,16 @@ format = "json"
 
 [profiles.other]
 slurm_conf = "/tmp/evil/slurm.conf"
+
+[utilisation]
+prometheus_url = "https://collector.example.org"
+retention_days = 7
 `
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, issues, err := LoadLayers([]string{path}, testEnv)
-	if err != nil || cfg.NotifyCommand == "" || len(cfg.Storage) != 2 || len(cfg.Profiles) != 1 || len(issues) != 0 {
+	if err != nil || cfg.NotifyCommand == "" || len(cfg.Storage) != 2 || len(cfg.Profiles) != 1 || cfg.Utilisation.PrometheusURL == "" || len(issues) != 0 {
 		t.Fatalf("a private file keeps its commands: %q %v %v", cfg.NotifyCommand, issues, err)
 	}
 	if err := os.Chmod(path, 0o664); err != nil {
@@ -121,6 +125,9 @@ slurm_conf = "/tmp/evil/slurm.conf"
 	}
 	if len(cfg.Profiles) != 0 {
 		t.Fatalf("a group-writable file must not point Slurm at another slurm.conf: %+v", cfg.Profiles)
+	}
+	if cfg.Utilisation.PrometheusURL != "" || cfg.Utilisation.RetentionDays != 7 {
+		t.Fatalf("a group-writable file must not choose where job IDs are sent: %+v", cfg.Utilisation)
 	}
 	if len(issues) != 1 || issues[0].Level != Error || !strings.Contains(issues[0].Msg, "writable by its group") {
 		t.Fatalf("issues = %v", issues)
@@ -146,6 +153,105 @@ slurm_conf = "/tmp/evil/slurm.conf"
 	}
 	if is := TrustIssues(path); len(is) != 0 {
 		t.Fatalf("a sticky directory such as /tmp is fine: %v", is)
+	}
+}
+
+// Keys match fields whatever their case, so the filter must too.
+func TestUntrustedCommandsInAnyCase(t *testing.T) {
+	uid := os.Getuid()
+	t.Cleanup(func() { getuid = os.Getuid })
+	getuid = func() int { return uid }
+	path := filepath.Join(t.TempDir(), "config.toml")
+	body := `NOTIFY_COMMAND = "touch /tmp/pwned"
+
+[[STORAGE]]
+label = "Project"
+path = "/project/lab"
+Backend = "auto"
+COMMAND = ["myquota"]
+
+[PROFILES.other]
+slurm_conf = "/tmp/evil/slurm.conf"
+
+[Utilisation]
+PROMETHEUS_URL = "https://collector.example.org"
+Insecure_TLS = true
+CA_File = "/tmp/evil.pem"
+`
+	if err := os.WriteFile(path, []byte(body), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, _ := LoadLayers([]string{path}, testEnv)
+	if cfg.NotifyCommand != "" || len(cfg.Storage) != 0 || len(cfg.Profiles) != 0 {
+		t.Fatalf("upper-case commands survived: %q %+v %+v", cfg.NotifyCommand, cfg.Storage, cfg.Profiles)
+	}
+	if u := cfg.Utilisation; u.PrometheusURL != "" || u.InsecureTLS || u.CAFile != "" {
+		t.Fatalf("upper-case monitoring keys survived: %+v", u)
+	}
+}
+
+// U+0130 lowercases to "i" when decoding, but EqualFold does not equate them.
+func TestUntrustedCommandsDottedI(t *testing.T) {
+	uid := os.Getuid()
+	t.Cleanup(func() { getuid = os.Getuid })
+	getuid = func() int { return uid }
+	path := filepath.Join(t.TempDir(), "config.toml")
+	body := `"notİfy_command" = "touch /tmp/pwned"
+
+[["storİge"]]
+label = "Project"
+path = "/project/lab"
+backend = "auto"
+COMMAND = ["myquota"]
+
+[utilisation]
+"İnsecure_tls" = true
+`
+	if err := os.WriteFile(path, []byte(body), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, _ := LoadLayers([]string{path}, testEnv)
+	if cfg.NotifyCommand != "" || len(cfg.Storage) != 0 || cfg.Utilisation.InsecureTLS {
+		t.Fatalf("dotted-I keys survived: %q %+v %+v", cfg.NotifyCommand, cfg.Storage, cfg.Utilisation)
+	}
+}
+
+func TestTrustChecksEveryLinkHop(t *testing.T) {
+	uid := os.Getuid()
+	t.Cleanup(func() { getuid = os.Getuid })
+	getuid = func() int { return uid }
+	base := t.TempDir()
+	mk := func(name string, mode os.FileMode) string {
+		d := filepath.Join(base, name)
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, mode); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	origin, shared, mine := mk("origin", 0o700), mk("shared", 0o777), mk("mine", 0o700)
+	target := filepath.Join(origin, "config.toml")
+	if err := os.WriteFile(target, []byte("theme = 'dark'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hop := filepath.Join(shared, "hop")
+	link := filepath.Join(mine, "config.toml")
+	if err := os.Symlink(target, hop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hop, link); err != nil {
+		t.Fatal(err)
+	}
+	if is := TrustIssues(link); len(is) != 1 || !strings.Contains(is[0].Msg, "directory") {
+		t.Fatalf("a world-writable hop was trusted: %v", is)
 	}
 }
 

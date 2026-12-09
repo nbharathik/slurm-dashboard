@@ -22,9 +22,9 @@ const (
 
 func main() {
 	limitRuntime()
-	// Ctrl+C and SIGTERM cancel the context, which kills any running
-	// Slurm command's process group before sdash exits.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Ctrl+C, SIGTERM and SIGHUP (a dropped SSH session) cancel the context,
+	// which kills any running Slurm command's process group before sdash exits.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	code := cli.Main(ctx, os.Args[1:], cli.Env{
 		Stdin:  os.Stdin,
 		Stdout: os.Stdout,

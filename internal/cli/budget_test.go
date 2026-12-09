@@ -29,9 +29,9 @@ func budgetRun(t *testing.T, tab string, idle int, paused, manual bool, card str
 	clk := state.NewFakeClock(time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC))
 	s := state.NewScheduler(clk, 7)
 	cfg := config.Default()
-	vs := &viewState{historyDays: 7, warnWaste: cfg.WarnWaste, notify: true}
+	vs := &viewState{historyDays: 7, warnWaste: cfg.WarnWaste, notify: true, gpuStat: true}
 	addCollectors(s, src, parse.ClusterInfo{}, state.NewIntervals(intervalMap(cfg.Intervals())), vs,
-		func(context.Context) ([]model.Quota, error) { return nil, nil })
+		func(context.Context) ([]model.Quota, error) { return nil, nil }, nil)
 	if card != "" {
 		vs.onViewState(views.DetailMsg{ID: card})
 	}
@@ -129,7 +129,7 @@ func TestCallBudget(t *testing.T) {
 		max    int // calls per hour: measured on Nov 11, plus about 10%
 	}{
 		{"overview", model.TabOverview, 0, false, false, "", 780},
-		{"jobs", model.TabJobs, 0, false, false, "", 590},
+		{"jobs", model.TabJobs, 0, false, false, "", 650},       // GPU jobs sampled each minute where accounting records GPU use: +60
 		{"job card", model.TabJobs, 0, false, false, "14", 790}, // sstat runs on the real clock: +60 an hour in use
 		{"queue", model.TabQueue, 0, false, false, "", 650},
 		{"nodes", model.TabNodes, 0, false, false, "", 730},

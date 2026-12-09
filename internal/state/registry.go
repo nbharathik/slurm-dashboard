@@ -47,6 +47,7 @@ var sources = []sourceEntry{
 	register("alljobs", true, func(s *Store) *Source[[]model.Job] { return &s.AllJobs }),
 	register("cluster", true, func(s *Store) *Source[ClusterData] { return &s.Cluster }),
 	register("queuerank", true, func(s *Store) *Source[[]parse.PendingJob] { return &s.QueueRank }),
+	register("arrayown", true, func(s *Store) *Source[map[string]string] { return &s.ArrayOwn }),
 	register("nodes", true, func(s *Store) *Source[[]model.Node] { return &s.Nodes }),
 	register("partitions", true, func(s *Store) *Source[[]model.Partition] { return &s.Partitions }),
 	register("reservations", false, func(s *Store) *Source[[]model.Reservation] { return &s.Reservations }),
@@ -59,6 +60,7 @@ var sources = []sourceEntry{
 	register("storage", false, func(s *Store) *Source[[]model.Quota] { return &s.Storage }),
 	register("groups", true, func(s *Store) *Source[[]string] { return &s.Groups }),
 	register("sdiag", false, func(s *Store) *Source[model.SchedStats] { return &s.Sched }),
+	register("gpuuse", false, func(s *Store) *Source[GPUData] { return &s.GPU }),
 }
 
 func lookupSource(name string) (sourceEntry, bool) {

@@ -69,19 +69,33 @@ func TestRightSize(t *testing.T) {
 	for what, want := range map[string]string{
 		"Memory": "#SBATCH --mem=4G",
 		"Time":   "#SBATCH --time=01:00:00",
-		"CPUs":   "#SBATCH --cpus-per-task=3",
 		"GPUs":   "GPU mostly idle",
 	} {
 		if !strings.Contains(lines[what], want) {
 			t.Errorf("%s = %q, want %q", what, lines[what], want)
 		}
 	}
+	if _, ok := lines["CPUs"]; ok {
+		t.Error("a GPU job is judged by its GPUs, not its CPUs")
+	}
+	h.GPUs = 0
+	h.ComputeEfficiency(-1)
+	if s := RightSize(h); len(s) != 3 || s[2].Line != "#SBATCH --cpus-per-task=3" {
+		t.Errorf("CPU job = %+v", s)
+	}
 	if sbatchTime(26*time.Hour+15*time.Minute) != "1-02:15:00" {
 		t.Fatal(sbatchTime(26*time.Hour + 15*time.Minute))
 	}
-	h.State = model.StateFailed
+	// A job cut short is judged on CPUs and GPUs only: it never reached its
+	// memory peak or its end.
+	h.State = model.StateTimeout
+	if s := RightSize(h); len(s) != 1 || s[0].What != "CPUs" {
+		t.Fatalf("timed-out job = %+v", s)
+	}
+	h.Elapsed = 10 * time.Minute
+	h.ComputeEfficiency(-1)
 	if RightSize(h) != nil {
-		t.Fatal("right-sizing is for completed jobs only")
+		t.Fatal("a job cut short within minutes is not judged")
 	}
 	tiny := model.HistoryJob{State: model.StateCompleted, AllocMemMB: 4096, PeakMemMB: 10, Elapsed: time.Minute, TimeLimit: d(time.Hour)}
 	tiny.ComputeEfficiency(-1)

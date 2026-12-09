@@ -486,6 +486,7 @@
       "PeakMemMB": 0,
       "GPUs": 0,
       "GPUType": "",
+      "RawID": "21",
       "Nodes": 1,
       "NodeList": [
         "c2"
@@ -532,6 +533,7 @@
       "PeakMemMB": 0,
       "GPUs": 0,
       "GPUType": "",
+      "RawID": "22",
       "Nodes": 1,
       "NodeList": [
         "c2"

@@ -276,12 +276,18 @@ func (s *Scheduler) loop(ctx context.Context, e *entry) {
 	s.mu.Lock()
 	wait := time.Duration(s.rng.Int64N(int64(staggerMax)))
 	s.mu.Unlock()
+	// timer is kept across nudges that leave the wait as it was, so no
+	// timer is left behind unread.
+	var timer <-chan time.Time
 	for {
 		force := false
+		if timer == nil {
+			timer = s.clock.After(wait)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.clock.After(wait):
+		case <-timer:
 		case <-e.wake:
 			force = true
 		case <-e.nudge:
@@ -289,7 +295,9 @@ func (s *Scheduler) loop(ctx context.Context, e *entry) {
 			if e.runs > 0 {
 				next := e.lastStart.Add(s.intervalLocked(e))
 				if d := next.Sub(s.clock.Now()); d > 0 {
-					wait = d
+					if d != wait {
+						wait, timer = d, nil
+					}
 					s.mu.Unlock()
 					continue
 				}
@@ -299,6 +307,7 @@ func (s *Scheduler) loop(ctx context.Context, e *entry) {
 			}
 			s.mu.Unlock()
 		}
+		timer = nil
 
 		s.mu.Lock()
 		hidden := s.paused || (s.manual && e.runs > 0) || (e.opt.OnlyVisible && !s.visibleLocked(e))

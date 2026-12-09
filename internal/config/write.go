@@ -126,10 +126,16 @@ func setLine(data, key, val string) string {
 		lines = lines[:len(lines)-1]
 	}
 	end := len(lines)
+	inStr := make([]bool, len(lines))
+	open := false
 	for i, l := range lines {
-		if headerLine.MatchString(l) {
+		inStr[i] = open
+		if !open && headerLine.MatchString(l) {
 			end = i
 			break
+		}
+		if (strings.Count(l, `"""`)+strings.Count(l, `'''`))%2 == 1 {
+			open = !open
 		}
 	}
 	active := regexp.MustCompile(`^(\s*)` + regexp.QuoteMeta(key) + `\s*=\s*`)
@@ -147,14 +153,14 @@ func setLine(data, key, val string) string {
 		return strings.Join(append(append(slices.Clone(lines[:i]), line+"\n"), lines[last+1:]...), "")
 	}
 	for i := range end {
-		if m := active.FindStringIndex(lines[i]); m != nil {
+		if m := active.FindStringIndex(lines[i]); m != nil && !inStr[i] {
 			rest := lines[i][m[1]:]
 			code, _ := splitComment(strings.TrimRight(rest, "\n"))
 			return replace(i, lines[i][:m[1]], rest, m[1]+len(code))
 		}
 	}
 	for i := range end {
-		if m := commented.FindStringSubmatchIndex(lines[i]); m != nil {
+		if m := commented.FindStringSubmatchIndex(lines[i]); m != nil && !inStr[i] {
 			rest := lines[i][m[1]:]
 			code, _ := splitComment(strings.TrimRight(rest, "\n"))
 			return replace(i, lines[i][m[2]:m[3]], rest, m[1]-m[2]+len(code))

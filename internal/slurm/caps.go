@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ func transient(err error) bool {
 		return true
 	}
 	low := strings.ToLower(err.Error())
-	for _, s := range []string{"connection refused", "socket timed out", "unable to contact", "problem talking to the database", "rate limit exceeded"} {
+	for _, s := range []string{"connection refused", "socket timed out", "unable to contact", "problem talking to the database", "rate limit exceeded", "connection timed out", "zero bytes were transmitted", "slurm_persist_conn"} {
 		if strings.Contains(low, s) {
 			return true
 		}
@@ -97,15 +98,18 @@ func CachedProbe(ctx context.Context, r execx.Runner, user, cacheDir string, now
 		}
 	}
 	retry := probeFeatures(ctx, r, user, &caps)
-	_ = writeJSON(path, capsCache{Version: caps.Version, ProbedAt: now, Caps: caps, Retry: retry})
+	if ctx.Err() == nil { // a cancelled probe says nothing about the cluster
+		_ = writeJSON(path, capsCache{Version: caps.Version, ProbedAt: now, Caps: caps, Retry: retry})
+	}
 	return caps, nil
 }
 
 // infoCacheVersion goes up when infoCache gains fields, so older caches are refetched.
-const infoCacheVersion = 3
+const infoCacheVersion = 4
 
 type infoCache struct {
 	Version     int               `json:"version"`
+	Keys        []string          `json:"keys"` // the settings read, so a longer list refetches
 	Name        string            `json:"name"`
 	PrivateData []string          `json:"private_data"`
 	Settings    map[string]string `json:"settings,omitempty"`
@@ -116,7 +120,8 @@ type infoCache struct {
 func ClusterInfo(ctx context.Context, r execx.Runner, cacheDir string, now time.Time) (parse.ClusterInfo, error) {
 	path := cachePath(cacheDir, "clusterinfo.json")
 	var c infoCache
-	if readJSON(path, &c) == nil && c.Version == infoCacheVersion && c.Name != "" && now.Sub(c.SetAt) < CacheTTL && now.After(c.SetAt) {
+	keys := parse.SiteSettings()
+	if readJSON(path, &c) == nil && c.Version == infoCacheVersion && slices.Equal(c.Keys, keys) && c.Name != "" && now.Sub(c.SetAt) < CacheTTL && now.After(c.SetAt) {
 		return parse.ClusterInfo{Name: c.Name, PrivateData: c.PrivateData, Settings: c.Settings}, nil
 	}
 	res, err := r.Run(execx.WithLabel(ctx, "clusterinfo"), Config()...)
@@ -127,7 +132,7 @@ func ClusterInfo(ctx context.Context, r execx.Runner, cacheDir string, now time.
 	if err != nil {
 		return info, err
 	}
-	_ = writeJSON(path, infoCache{Version: infoCacheVersion, Name: info.Name, PrivateData: info.PrivateData, Settings: info.Settings, SetAt: now})
+	_ = writeJSON(path, infoCache{Version: infoCacheVersion, Keys: keys, Name: info.Name, PrivateData: info.PrivateData, Settings: info.Settings, SetAt: now})
 	return info, nil
 }
 

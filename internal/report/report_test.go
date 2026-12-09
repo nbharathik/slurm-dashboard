@@ -21,7 +21,11 @@ func TestJobsTotalsCountArrayTasks(t *testing.T) {
 	if arr.Tasks != 10 || arr.TotalCPUs != 40 || arr.TotalGPUs != 10 || arr.GPUs != 1 {
 		t.Fatalf("array row = %+v", arr)
 	}
-	if want := (JobTotals{Rows: 2, Tasks: 11, CPUs: 48, GPUs: 12}); doc.Totals != want {
+	if arr.CPUsWaiting != 40 || arr.GPUsWaiting != 10 || arr.GPUsInUse != 0 {
+		t.Fatalf("array in use and waiting = %+v", arr)
+	}
+	want := JobTotals{Rows: 2, Tasks: 11, CPUs: 48, GPUs: 12, CPUsInUse: 8, GPUsInUse: 2, CPUsWaiting: 40, GPUsWaiting: 10}
+	if doc.Totals != want {
 		t.Fatalf("totals = %+v, want %+v", doc.Totals, want)
 	}
 }

@@ -31,6 +31,27 @@
 # [gpu_names]
 # nvidia_h200_nvl = "H200"
 
+# GPU use of your jobs. Without a monitoring address it comes from Slurm
+# accounting, where the site records gres/gpuutil and gres/gpumem.
+# [utilisation]
+# prometheus_url = ""           # e.g. "https://monitor.example.org:9090"; see docs/config.md
+# ca_file        = ""           # extra CA for its certificate
+# insecure_tls   = false        # skip the certificate check (not recommended)
+# retention_days = 30           # how far back monitoring keeps data
+# job_label      = "jobid"      # label holding the Slurm job ID
+# match          = ""           # extra matcher when the server holds other clusters, e.g. cluster="birch"
+# host_label     = "hostname"   # label holding the node name
+# gpu_label      = "gpuid"      # label holding the GPU index
+# mem_metric     = "slurm_job_gpu_framebuffer_mem_bytes"
+# util_metric    = "slurm_job_gpu_streaming_multiprocessor_seconds_total"
+# cpu_metric     = "slurm_job_core_usage_total"
+# ram_metric     = "slurm_job_memory_usage"
+# util_kind      = "rate"       # rate | percent | fraction
+# mem_unit       = "bytes"      # bytes | mib
+# cpu_unit       = "auto"       # auto | seconds | nanoseconds
+# [utilisation.vram_gib]        # memory per GPU when the built-in size is wrong
+# nvidia_h200_nvl = 140.4
+
 # Storage locations. Without [[storage]] entries sdash finds $HOME,
 # $SCRATCH, $WORK, $PROJECT, $DATA, /scratch/$USER and /work/$USER.
 # [[storage]]

@@ -78,7 +78,7 @@ func (a *app) record(ctx context.Context, w io.Writer, out string, anonymize boo
 	note("version", err)
 	_, err = rec.Run(execx.WithLabel(ctx, "clustername"), slurm.Config()...)
 	note("clustername", err)
-	note("clustername", keepLines(filepath.Join(dir, "clustername.txt"), "ClusterName", "PrivateData", "SLURM_VERSION", "AccountingStorageType", "AccountingStoreFlags", "PriorityType", "JobAcctGatherType"))
+	note("clustername", keepLines(filepath.Join(dir, "clustername.txt"), recordConfigLines()...))
 
 	mine, err := src.MyJobs(ctx)
 	note("myjobs", err)
@@ -157,7 +157,7 @@ func (a *app) record(ctx context.Context, w io.Writer, out string, anonymize boo
 	msg := fmt.Sprintf("Recorded Slurm %s fixtures in %s\n", caps.Version, dir)
 	if anonymize {
 		an := newAnonymizer(rt.sources.Cmd.User, a.env.Getenv("HOME"))
-		an.cluster = rt.store.ClusterName
+		an.cluster, an.slurmName = rt.store.ClusterName, rt.store.Site.Name
 		for _, p := range parts {
 			an.reserve(p.Name)
 		}
@@ -204,6 +204,11 @@ func (a *app) record(ctx context.Context, w io.Writer, out string, anonymize boo
 
 // versionDir names a recording like Slurm's releases: 22.05, not 22.5.
 func versionDir(major, minor int) string { return fmt.Sprintf("%d.%02d", major, minor) }
+
+// recordConfigLines are the config lines a recording keeps: those sdash reads.
+func recordConfigLines() []string {
+	return append([]string{"ClusterName", "PrivateData", "SLURM_VERSION", "GresTypes"}, parse.SiteSettings()...)
+}
 
 // keepLines rewrites a recorded file keeping only lines that start with
 // one of the prefixes (after spaces), so the full site configuration is

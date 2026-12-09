@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,9 +27,15 @@ type Input struct {
 	Ended        []model.HistoryJob // jobs seen ending in this session
 	Storage      []model.Quota
 	// Stats is the latest sstat sample by job ID, taken at StatsAt; Waste enables the idle-job warning.
-	Stats     map[string]model.JobStat
-	StatsAt   time.Time
-	Waste     bool
+	Stats   map[string]model.JobStat
+	StatsAt time.Time
+	Waste   bool
+	// GPU is GPU use from monitoring by job ID; VRAM overrides GPU memory sizes.
+	// Own maps array task IDs to the job numbers GPU is keyed by.
+	GPU       map[string]model.GPUUse
+	Own       map[string]string
+	VRAM      map[string]float64
+	FitTypes  []string             // GPU types a smaller GPU may be suggested from
 	Dismissed map[string]time.Time // key → dismissed until
 	// StorageWarn and StorageCrit are [alerts] percent thresholds; zero means default.
 	StorageWarn, StorageCrit int
@@ -77,6 +84,9 @@ func Compute(in Input) []model.Alert {
 		add(a)
 	}
 	for _, a := range idleJobs(in) {
+		add(a)
+	}
+	for _, a := range gpuJobs(in) {
 		add(a)
 	}
 	for _, a := range nodes(in) {
@@ -249,13 +259,13 @@ func idleJobs(in Input) []model.Alert {
 		}
 		u := LiveEfficiency(j, st)
 		var parts []string
-		if u.CPU >= 0 && j.CPUs >= 2 && u.CPU < IdleCPU {
+		if u.CPU >= 0 && j.GPUs == 0 && j.CPUs >= 2 && u.CPU < IdleCPU {
 			parts = append(parts, fmt.Sprintf("%d%% of its %d CPUs", alertPercent(u.CPU), j.CPUs))
 		}
 		if req := j.MemPerNodeMB * int64(max(j.Nodes, 1)); u.Mem >= 0 && req >= 1024 && u.Mem < IdleMem {
 			parts = append(parts, fmt.Sprintf("%d%% of its %s memory", alertPercent(u.Mem), units.FormatMB(float64(req))))
 		}
-		if u.GPU >= 0 && u.GPU < IdleGPU {
+		if _, monitored := in.GPU[j.ID.Raw]; u.GPU >= 0 && u.GPU < IdleGPU && !monitored {
 			parts = append(parts, fmt.Sprintf("its GPU only %d%% of the time", alertPercent(u.GPU)))
 		}
 		if len(parts) == 0 {
@@ -271,6 +281,64 @@ func idleJobs(in Input) []model.Alert {
 }
 
 func alertPercent(f float64) int { return int(f*100 + 0.5) }
+
+// gpuJobs flags running GPU jobs, from monitoring: a GPU never touched after
+// a few minutes, a GPU never busy after IdleAfter, or a big GPU whose memory
+// stays mostly empty, with a smaller type that would do.
+func gpuJobs(in Input) []model.Alert {
+	if !in.Waste || len(in.GPU) == 0 {
+		return nil
+	}
+	types := in.FitTypes
+	var out []model.Alert
+	seen := map[string]bool{} // one alert of a kind per array
+	add := func(j model.Job, a model.Alert) {
+		if j.ID.IsArray() {
+			// Keyed by the array, so a dismissal outlives the task.
+			a.Key = a.Kind + ":" + strconv.FormatUint(j.ID.ArrayJobID, 10)
+			if seen[a.Key] {
+				return
+			}
+			seen[a.Key] = true
+		}
+		out = append(out, a)
+	}
+	for _, j := range in.MyJobs {
+		key := j.ID.Raw
+		if o, ok := in.Own[key]; ok {
+			key = o
+		}
+		g, ok := in.GPU[key]
+		if !ok || j.State != model.StateRunning || j.GPUs == 0 {
+			continue
+		}
+		head := j.ID.Raw + " " + j.Name
+		typ := GPUTypeOf(j, in.Nodes)
+		gib, _ := units.VRAMGiB(typ, in.VRAM)
+		switch {
+		case g.Unused:
+			add(j, model.Alert{
+				Level: model.Warn, Kind: "gpu-unused", Key: "gpu-unused:" + j.ID.Raw, JobID: j.ID.Raw, Tab: model.TabJobs,
+				Message: fmt.Sprintf("%s has not used its GPU after %s: is it running on the CPU?", head, units.FormatShort(j.TimeUsed)),
+			})
+		case j.TimeUsed < IdleAfter:
+		case g.UtilPeak >= 0 && g.UtilPeak < IdleGPU && !units.IsMIG(typ):
+			add(j, model.Alert{
+				Level: model.Info, Kind: "gpu-idle", Key: "gpu-idle:" + j.ID.Raw, JobID: j.ID.Raw, Tab: model.TabJobs,
+				Message: fmt.Sprintf("%s: its GPU was never more than %d%% busy in %s", head, alertPercent(g.UtilPeak), units.FormatShort(j.TimeUsed)),
+			})
+		case gib >= BigGPUGiB && g.MemPeakMB >= 0 && float64(g.MemPeakMB)/1024 < OversizedVRAM*gib:
+			msg := fmt.Sprintf("%s peaked at %s of %s GPU memory", head, units.FormatMB(float64(g.MemPeakMB)), units.FormatMB(gib*1024))
+			if fit := SmallerGPU(g.MemPeakMB, gib, types, in.VRAM); fit != "" {
+				msg += ": a " + units.GPUDisplayName(fit, nil) + " would do and may start sooner"
+			}
+			add(j, model.Alert{
+				Level: model.Info, Kind: "gpu-oversized", Key: "gpu-oversized:" + j.ID.Raw, JobID: j.ID.Raw, Tab: model.TabJobs, Message: msg,
+			})
+		}
+	}
+	return out
+}
 
 func nodes(in Input) []model.Alert {
 	byName := make(map[string]model.Node, len(in.Nodes))
@@ -382,7 +450,7 @@ func overlaps(nodes []string, set map[string]bool) bool {
 func lowEfficiency(in Input) (model.Alert, bool) {
 	var done []model.HistoryJob
 	for _, h := range in.History {
-		if h.State == model.StateCompleted && h.Eff.Mem >= 0 && !h.End.IsZero() {
+		if _, ok := MemUse(h); ok && !h.End.IsZero() {
 			done = append(done, h)
 		}
 	}
@@ -392,7 +460,7 @@ func lowEfficiency(in Input) (model.Alert, bool) {
 	sort.SliceStable(done, func(i, j int) bool { return done[i].End.After(done[j].End) })
 	effs := make([]float64, LowEffJobs)
 	for i := range effs {
-		effs[i] = done[i].Eff.Mem
+		effs[i], _ = MemUse(done[i])
 	}
 	median := Median(effs)
 	if median >= LowEffMedian {

@@ -52,7 +52,8 @@ func newQueueCmd(a *app) *cobra.Command {
 				st.Cluster.Has = rt.fail("cluster", err)
 			}
 			var jobs []model.Job
-			for _, j := range state.JoinJobs(st.AllJobs.Data, st.Cluster.Data.Jobs, state.PendingJobs(st.AllJobs.Data)) {
+			own := rt.arrayOwn(ctx, st.AllJobs.Data)
+			for _, j := range state.JoinJobsOwn(st.AllJobs.Data, st.Cluster.Data.Jobs, state.PendingJobs(st.AllJobs.Data), own) {
 				switch {
 				case user != "" && j.User != user:
 				case part != "" && !slices.Contains(strings.Split(j.Partition, ","), part):
@@ -155,13 +156,22 @@ func renderQueue(w io.Writer, doc report.JobsDoc, by, me string, private bool) e
 			if i > 0 {
 				_, _ = fmt.Fprintln(w)
 			}
-			cpus, gpus, tasks := 0, 0, 0
+			cpus, gpus, tasks, waitCPUs, waitGPUs := 0, 0, 0, 0, 0
 			for _, j := range groups[g] {
-				cpus += j.TotalCPUs
-				gpus += j.TotalGPUs
+				cpus += j.CPUsInUse
+				gpus += j.GPUsInUse
+				waitCPUs += j.CPUsWaiting
+				waitGPUs += j.GPUsWaiting
 				tasks += j.Tasks
 			}
-			_, _ = fmt.Fprintf(w, "%s: %s, %s, %s\n", g, plural(tasks, "job"), plural(cpus, "CPU"), plural(gpus, "GPU"))
+			line := fmt.Sprintf("%s: %s", g, plural(tasks, "job"))
+			if cpus > 0 || gpus > 0 {
+				line += fmt.Sprintf(", in use %s, %s", plural(cpus, "CPU"), plural(gpus, "GPU"))
+			}
+			if waitCPUs > 0 || waitGPUs > 0 {
+				line += fmt.Sprintf(", waiting %s, %s", plural(waitCPUs, "CPU"), plural(waitGPUs, "GPU"))
+			}
+			_, _ = fmt.Fprintln(w, line)
 		}
 		if err := renderJobs(w, report.JobsDoc{Jobs: groups[g]}, true); err != nil {
 			return err

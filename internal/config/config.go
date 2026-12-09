@@ -32,7 +32,39 @@ type Config struct {
 	GPUNames       map[string]string  `toml:"gpu_names"`
 	Storage        []StorageEntry     `toml:"storage"`
 	Profiles       map[string]Profile `toml:"profiles"`
+	Utilisation    Utilisation        `toml:"utilisation"`
 }
+
+// Utilisation is the [utilisation] table: where GPU use comes from.
+type Utilisation struct {
+	// PrometheusURL is a Prometheus with slurm-job-exporter metrics; "" uses
+	// Slurm accounting only.
+	PrometheusURL string `toml:"prometheus_url"`
+	CAFile        string `toml:"ca_file"`      // extra CA for its certificate
+	InsecureTLS   bool   `toml:"insecure_tls"` // skip the certificate check
+	MemMetric     string `toml:"mem_metric"`
+	UtilMetric    string `toml:"util_metric"`
+	CPUMetric     string `toml:"cpu_metric"` // CPU time per job, a counter; "" for none
+	RAMMetric     string `toml:"ram_metric"` // host memory per job, bytes; "" for none
+	JobLabel      string `toml:"job_label"`  // the label holding the job ID
+	Match         string `toml:"match"`      // extra series matcher for a shared server, e.g. cluster="birch"
+	HostLabel     string `toml:"host_label"`
+	GPULabel      string `toml:"gpu_label"`
+	UtilKind      string `toml:"util_kind"` // rate, percent or fraction
+	MemUnit       string `toml:"mem_unit"`  // bytes or mib
+	CPUUnit       string `toml:"cpu_unit"`  // auto, seconds or nanoseconds
+	RetentionDays int    `toml:"retention_days"`
+	// VRAMGiB overrides the built-in memory size per GPU type.
+	VRAMGiB map[string]float64 `toml:"vram_gib"`
+}
+
+// Default metric names of slurm-job-exporter.
+const (
+	DefaultMemMetric  = "slurm_job_gpu_framebuffer_mem_bytes"
+	DefaultUtilMetric = "slurm_job_gpu_streaming_multiprocessor_seconds_total"
+	DefaultCPUMetric  = "slurm_job_core_usage_total"
+	DefaultRAMMetric  = "slurm_job_memory_usage"
+)
 
 // Profile selects another cluster reachable from this login node
 // ("sdash --profile NAME"): its slurm.conf and a display name.
@@ -158,6 +190,12 @@ func Default() Config {
 		Confirm:        ConfirmDestructive,
 		GPUNames:       map[string]string{},
 		Storage:        []StorageEntry{},
+		Utilisation: Utilisation{
+			MemMetric: DefaultMemMetric, UtilMetric: DefaultUtilMetric, CPUMetric: DefaultCPUMetric, RAMMetric: DefaultRAMMetric,
+			JobLabel: "jobid", HostLabel: "hostname", GPULabel: "gpuid", UtilKind: "rate", MemUnit: "bytes", CPUUnit: "auto",
+			RetentionDays: 30,
+			VRAMGiB:       map[string]float64{},
+		},
 	}
 }
 

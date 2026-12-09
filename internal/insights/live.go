@@ -17,7 +17,7 @@ func LiveEfficiency(j model.Job, s model.JobStat) LiveUse {
 		u.Mem = min(float64(s.MaxRSSMB)/float64(req), 1)
 	}
 	if j.GPUs > 0 && s.HasGPUUtil {
-		u.GPU = s.GPUUtil
+		u.GPU = perGPU(s.GPUUtil, j.GPUs)
 	}
 	return u
 }

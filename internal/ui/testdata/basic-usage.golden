@@ -2,7 +2,7 @@
 ─────────────────────────────────────────────────━━━━━━━━━──────────────────────────────────────────
                                                                                                     
   last 7 days  ([ ] changes) · job accounting (sacct) is not available on this cluster              
-    ID     NAME      STATE  ELAPSED   CPU%  MEM%  IDLE  END                                         
+    ID     NAME      STATE  ELAPSED   CPU avg  RAM peak  IDLE  END                                  
   ────────────────────────────────────────────────────────────────────────────────────────────────  
     This cluster keeps no job accounting (no slurmdbd), so there is no history to show.             
                                                                                                     

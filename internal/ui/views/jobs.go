@@ -10,6 +10,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 
+	"github.com/nbharathik/slurm-dashboard/internal/insights"
 	"github.com/nbharathik/slurm-dashboard/internal/model"
 	"github.com/nbharathik/slurm-dashboard/internal/report"
 	"github.com/nbharathik/slurm-dashboard/internal/slurm/units"
@@ -28,6 +29,7 @@ var jobColumns = []layout.Column{
 	{ID: "time", Title: "ELAPSED/LIMIT", Priority: 2, Min: 9, Max: 16},
 	{ID: "partition", Title: "PART", Priority: 3, Min: 4, Max: 12},
 	{ID: "res", Title: "RESOURCES", Priority: 2, Min: 9, Max: 16},
+	{ID: "gpuuse", Title: "GPU USE", Priority: 3, Min: 10, Max: 18},
 	{ID: "reason", Title: "WHERE", Priority: 2, Min: 8, Max: 40, Flex: true},
 	{ID: "gpus", Title: "GPU", Priority: 3, Min: 3, Max: 4, Right: true},
 	{ID: "cpus", Title: "CPU", Priority: 3, Min: 3, Max: 5, Right: true},
@@ -64,6 +66,7 @@ type Jobs struct {
 	byID        map[string]int              // row of each job in jobs; see lookup
 	alloc       map[string]model.RunningJob // queue: what running jobs were allocated
 	members     map[string][]model.Job      // group row → member jobs
+	gpuUse      map[string]model.GPUUse     // running GPU jobs with measured use
 	detail      bool
 	pane        detailPane
 	detailID    string
@@ -124,7 +127,7 @@ func (v *Jobs) Sources() []string {
 	if v.queue {
 		return []string{"alljobs", "jobdetail"}
 	}
-	return []string{"myjobs", "cluster", "queuerank", "jobdetail"}
+	return []string{"myjobs", "cluster", "queuerank", "jobdetail", "arrayown"}
 }
 
 // HasSearch marks a tab where / filters the table.
@@ -261,9 +264,14 @@ func (v *Jobs) Refresh(ctx *Context) {
 			for _, r := range st.Cluster.Data.Jobs {
 				v.alloc[r.ID.Raw] = r
 			}
+			for printed, own := range st.ArrayOwn.Data {
+				if r, ok := v.alloc[own]; ok {
+					v.alloc[printed] = r // your array tasks, by the ID squeue -o prints
+				}
+			}
 		}
 	} else {
-		v.jobs = state.JoinJobs(st.MyJobs.Data, st.Cluster.Data.Jobs, st.QueueRank.Data)
+		v.jobs = state.JoinJobsOwn(st.MyJobs.Data, st.Cluster.Data.Jobs, st.QueueRank.Data, st.ArrayOwn.Data)
 	}
 	v.summary = summariseQueue(v.jobs, v.held)
 	v.byID = make(map[string]int, len(v.jobs))
@@ -288,6 +296,17 @@ func (v *Jobs) Refresh(ctx *Context) {
 				v.detailID = id // a task started, so the pending range was renamed
 			} else {
 				v.closeDetail()
+			}
+		}
+	}
+	v.gpuUse = nil
+	if !v.queue {
+		for _, j := range v.jobs {
+			if g, _, ok := gpuUseFor(ctx, j, nil); ok && j.GPUs > 0 && j.State == model.StateRunning {
+				if v.gpuUse == nil {
+					v.gpuUse = map[string]model.GPUUse{}
+				}
+				v.gpuUse[j.ID.Raw] = g
 			}
 		}
 	}
@@ -328,6 +347,10 @@ func (v *Jobs) columns(detailed bool) []layout.Column {
 		switch {
 		case c.ID == "user":
 			if v.queue {
+				out = append(out, c)
+			}
+		case c.ID == "gpuuse":
+			if len(v.gpuUse) > 0 {
 				out = append(out, c)
 			}
 		case c.ID == "id" || c.ID == "name" || c.ID == "state" || slices.Contains(want, c.ID) || len(want) == 0:
@@ -436,6 +459,12 @@ func (v *Jobs) sorted(jobs []model.Job) []model.Job {
 			return j.QOS, 0
 		case "submit":
 			return "", float64(j.SubmitTime.Unix())
+		case "gpuuse":
+			// Busy share now; unknown sorts below 0%, unused at 0%.
+			if g, ok := v.gpuUse[j.ID.Raw]; ok && (g.Util >= 0 || g.Unused) {
+				return "", max(g.Util, 0)
+			}
+			return "", -1
 		}
 		return "", 0
 	}
@@ -475,7 +504,32 @@ func (v *Jobs) jobRow(ctx *Context, j model.Job) components.Row {
 		"qos":       j.QOS,
 		"submit":    shortTime(ctx.Now, j.SubmitTime),
 	}
+	if g, ok := v.gpuUse[j.ID.Raw]; ok {
+		cells["gpuuse"] = gpuUseCell(ctx, j, g)
+	}
 	return components.Row{ID: j.ID.Raw, Cells: cells}
+}
+
+// gpuUseCell is a running GPU job's busy bar and percent, then the busiest
+// GPU's memory against its size.
+func gpuUseCell(ctx *Context, j model.Job, g model.GPUUse) string {
+	th := ctx.Theme
+	if g.Unused {
+		return components.UseBar(th, 0, -1, 4, th.Crit) + " " + th.Crit.Render("unused")
+	}
+	typ := insights.GPUTypeOf(j, ctx.Store.Nodes.Data)
+	s := components.UseBar(th, g.Util, g.UtilPeak, 4, th.EffLevel(g.Util)) + " " + layout.Pad(components.Percent(th, g.Util), 4, true, "")
+	if units.IsMIG(typ) {
+		s = th.Muted.Render(layout.Pad("n/a", 9, false, ""))
+	}
+	if peak := max(g.MemPeakMB, g.MemMB); peak >= 0 {
+		mem := strconv.Itoa(int(float64(peak)/1024 + 0.5))
+		if gib, ok := units.VRAMGiB(typ, ctx.Store.VRAMGiB); ok {
+			mem += "/" + strconv.Itoa(int(gib+0.5))
+		}
+		s += " " + th.Muted.Render(mem+"G")
+	}
+	return s
 }
 
 func (v *Jobs) userLabel(ctx *Context, u string) string {
@@ -488,12 +542,27 @@ func (v *Jobs) userLabel(ctx *Context, u string) string {
 func (v *Jobs) groupRow(ctx *Context, gid string, arr uint64, members []model.Job) components.Row {
 	th := ctx.Theme
 	counts := map[theme.StateKind]int{}
-	gpus, cpus := 0, 0
+	gpus, cpus, runGPUs, runCPUs, waiting := 0, 0, 0, 0, 0
 	for _, m := range members {
 		// Count tasks, not queue records: "815_[4-9]" is six pending tasks.
 		counts[theme.KindOf(m.State, m.Reason)] += m.ID.Tasks()
 		gpus += v.held(m).TotalGPUs()
 		cpus += m.TotalCPUs()
+		switch m.State {
+		case model.StateRunning:
+			runGPUs += v.held(m).TotalGPUs()
+			runCPUs += m.TotalCPUs()
+		case model.StatePending:
+			waiting += m.ID.Tasks()
+		}
+	}
+	where := whereCell(th, members[len(members)-1])
+	// With tasks running, RESOURCES is what they hold now; the rest waits.
+	if runCPUs > 0 {
+		gpus, cpus = runGPUs, runCPUs
+		if waiting > 0 {
+			where = th.Muted.Render(fmt.Sprintf("+%d waiting", waiting)) + th.Faint.Render(" "+th.Sym.Separator+" ") + where
+		}
 	}
 	var parts []string
 	for _, k := range []theme.StateKind{theme.KindRunning, theme.KindPending, theme.KindHeld, theme.KindCompleting, theme.KindFailed, theme.KindCancelled, theme.KindCompleted, theme.KindNeutral} {
@@ -518,7 +587,7 @@ func (v *Jobs) groupRow(ctx *Context, gid string, arr uint64, members []model.Jo
 		"res":       resText(cpus, gpus),
 		"gpus":      countCell(th, gpus),
 		"cpus":      strconv.Itoa(cpus),
-		"reason":    whereCell(th, members[len(members)-1]),
+		"reason":    where,
 		"partition": members[0].Partition, "account": members[0].Account, "qos": members[0].QOS,
 		"submit": shortTime(ctx.Now, members[0].SubmitTime),
 	}}
