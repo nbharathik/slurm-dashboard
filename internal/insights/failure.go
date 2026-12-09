@@ -188,16 +188,19 @@ func FixFailed(h model.HistoryJob) []Suggestion {
 	return out
 }
 
-// RightSize proposes #SBATCH changes for a COMPLETED job.
+// RightSize proposes #SBATCH changes for a judged job (see Judged). Memory
+// and time are only judged on a COMPLETED job: a cut-short run never
+// reached its peak or its end.
 func RightSize(h model.HistoryJob) []Suggestion {
-	if h.State != model.StateCompleted {
+	if !Judged(h) {
 		return nil
 	}
+	completed := h.State == model.StateCompleted
 	var out []Suggestion
 	// Totals cannot be split into per-node or per-task options: on several
 	// nodes the reason is shown without a value to copy.
 	multiNode := h.Nodes > 1
-	if h.AllocMemMB > 0 && h.PeakMemMB > 0 && float64(h.PeakMemMB) < 0.6*float64(h.AllocMemMB) {
+	if completed && h.AllocMemMB > 0 && h.PeakMemMB > 0 && float64(h.PeakMemMB) < 0.6*float64(h.AllocMemMB) {
 		want := int64(math.Ceil(float64(h.PeakMemMB) * 1.3))
 		s := Suggestion{
 			What:   "Memory",
@@ -211,7 +214,7 @@ func RightSize(h model.HistoryJob) []Suggestion {
 		}
 		out = append(out, s)
 	}
-	if h.TimeLimit != nil && *h.TimeLimit > 0 && h.Elapsed > 0 && h.Elapsed < *h.TimeLimit/2 {
+	if completed && h.TimeLimit != nil && *h.TimeLimit > 0 && h.Elapsed > 0 && h.Elapsed < *h.TimeLimit/2 {
 		want := time.Duration(float64(h.Elapsed) * 1.5)
 		q := 15 * time.Minute
 		want = max((want+q-1)/q*q, q)
@@ -222,7 +225,7 @@ func RightSize(h model.HistoryJob) []Suggestion {
 			Option: "time", Value: sbatchTime(want),
 		})
 	}
-	if h.AllocCPUs >= 4 && h.Eff.CPU >= 0 && h.Eff.CPU < 0.4 {
+	if h.GPUs == 0 && h.AllocCPUs >= 4 && CPUJudged(h) && h.Eff.CPU < 0.4 {
 		want := max(1, int(math.Ceil(float64(h.AllocCPUs)*h.Eff.CPU*1.5)))
 		s := Suggestion{
 			What:   "CPUs",
@@ -290,6 +293,9 @@ func EffCard(h model.HistoryJob) []string {
 			peak = units.FormatMB(float64(h.PeakMemMB))
 		}
 		add("Memory:        %s of %s%s", peak, units.FormatMB(float64(h.AllocMemMB)), effSuffix(h.Eff.Mem))
+		if MemCountsCache(h) {
+			add("               above the request without running out: Slurm counted file cache (data read or written)")
+		}
 	}
 	if h.GPUs > 0 {
 		util := ""

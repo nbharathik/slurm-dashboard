@@ -91,6 +91,6 @@ Config, cache, state, recordings and job logs are retained.
 
 ## Source builds
 
-To build from source, use the Go toolchain specified in `go.mod` and Make.
+To build from source, use Go 1.26.8 or newer (the version in `go.mod`) and Make.
 Run `make install` in the checkout. `PREFIX=/opt/sdash` changes the prefix. `make update` pulls and
 reinstalls; `make uninstall` removes the binary and bash completion.

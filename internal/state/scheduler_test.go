@@ -515,6 +515,102 @@ func TestManual(t *testing.T) {
 	}
 }
 
+// startedOnce starts s and lets the first (staggered) run finish.
+func startedOnce(t *testing.T, s *Scheduler, clk *FakeClock) context.CancelFunc {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Start(ctx)
+	clk.BlockUntil(1)
+	clk.Advance(staggerMax)
+	select {
+	case <-s.Updates():
+	case <-time.After(2 * time.Second):
+		t.Fatal("first run did not happen")
+	}
+	return cancel
+}
+
+func noUpdate(t *testing.T, s *Scheduler, why string) {
+	t.Helper()
+	select {
+	case u := <-s.Updates():
+		t.Fatalf("%s: %+v", why, u)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func oneUpdate(t *testing.T, s *Scheduler, why string) {
+	t.Helper()
+	select {
+	case <-s.Updates():
+	case <-time.After(2 * time.Second):
+		t.Fatal(why)
+	}
+}
+
+// A nudge that leaves the wait as it was keeps the timer: no new one.
+func TestNudgeKeepsTimer(t *testing.T) {
+	s, clk := newTestScheduler(t)
+	s.Add(&testCollector{name: "myjobs", interval: time.Minute}, Options{})
+	defer startedOnce(t, s, clk)()
+	waitFor(t, func() bool { return clk.Afters() == 2 })
+	s.Nudge()
+	waitFor(t, func() bool { return clk.Afters() == 3 }) // the jittered wait becomes the exact one
+	for range 5 {
+		s.Nudge()
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := clk.Afters(); n != 3 {
+		t.Errorf("%d timers after nudges that changed nothing, want 3", n)
+	}
+}
+
+// Nudges do not push the next run back.
+func TestNudgeKeepsSchedule(t *testing.T) {
+	s, clk := newTestScheduler(t)
+	s.Add(&testCollector{name: "myjobs", interval: 10 * time.Second}, Options{})
+	defer startedOnce(t, s, clk)()
+	waitFor(t, func() bool { return clk.Afters() == 2 })
+	for range 12 {
+		clk.Advance(time.Second)
+		s.Nudge()
+		time.Sleep(5 * time.Millisecond)
+	}
+	oneUpdate(t, s, "nudged every second, the 10 s source never ran")
+}
+
+// A shorter interval applies at the next nudge, not after the old wait.
+func TestNudgeAppliesNewInterval(t *testing.T) {
+	s, clk := newTestScheduler(t)
+	var every atomic.Int64
+	every.Store(int64(time.Hour))
+	s.Add(Func{N: "myjobs", I: func() time.Duration { return time.Duration(every.Load()) }, Fn: func(context.Context) (any, error) { return 1, nil }}, Options{})
+	defer startedOnce(t, s, clk)()
+	clk.BlockUntil(1)
+	every.Store(int64(10 * time.Second))
+	s.Nudge()
+	waitFor(t, func() bool { return !clk.NextAt().After(t0.Add(staggerMax + 10*time.Second)) })
+	clk.Advance(11 * time.Second)
+	oneUpdate(t, s, "the new 10 s interval was not applied")
+}
+
+// A refresh replaces the scheduled run: the old timer does not fire later.
+func TestRefreshDropsOldTimer(t *testing.T) {
+	s, clk := newTestScheduler(t)
+	s.Add(&testCollector{name: "myjobs", interval: time.Minute}, Options{})
+	defer startedOnce(t, s, clk)()
+	clk.BlockUntil(1)
+	clk.Advance(40 * time.Second)
+	before := clk.Afters()
+	s.Refresh("myjobs")
+	oneUpdate(t, s, "refresh did not run")
+	waitFor(t, func() bool { return clk.Afters() > before }) // the next run is timed from the refresh
+	clk.Advance(30 * time.Second)                            // past the old timer, not yet a minute after the refresh
+	noUpdate(t, s, "the timer from before the refresh fired")
+	clk.Advance(40 * time.Second)
+	oneUpdate(t, s, "no run a minute after the refresh")
+}
+
 func TestIntervalsTable(t *testing.T) {
 	iv := NewIntervals(map[string]time.Duration{"myjobs": 10 * time.Second})
 	if iv.Get("myjobs") != 10*time.Second || iv.Get("other") != Floor {

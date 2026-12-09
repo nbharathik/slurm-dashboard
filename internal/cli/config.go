@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 
@@ -70,6 +71,11 @@ func (a *app) showConfig(out io.Writer) error {
 	fmt.Fprintf(&b, "%-16s %-22s %s\n", "gpu_names", names, origin("gpu_names"))
 	fmt.Fprintf(&b, "%-16s %-22s %s\n", "storage", storage, origin("storage"))
 	fmt.Fprintf(&b, "%-16s %-22s %s\n", "profiles", fmt.Sprintf("%d", len(cfg.Profiles)), origin("profiles"))
+	monitor := "accounting"
+	if u, err := url.Parse(cfg.Utilisation.PrometheusURL); err == nil && u.Host != "" {
+		monitor = u.Host
+	}
+	fmt.Fprintf(&b, "%-16s %-22s %s\n", "utilisation", monitor, origin("utilisation"))
 	b.WriteString("\nFiles:\n")
 	for _, p := range layers {
 		state := "not there"

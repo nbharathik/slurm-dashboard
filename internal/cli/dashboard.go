@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/nbharathik/slurm-dashboard/internal/config"
 	"github.com/nbharathik/slurm-dashboard/internal/execx"
 	"github.com/nbharathik/slurm-dashboard/internal/insights"
+	"github.com/nbharathik/slurm-dashboard/internal/metrics"
 	"github.com/nbharathik/slurm-dashboard/internal/model"
 	"github.com/nbharathik/slurm-dashboard/internal/notify"
 	"github.com/nbharathik/slurm-dashboard/internal/slurm/parse"
@@ -39,6 +41,22 @@ type viewState struct {
 	// warn_waste setting.
 	running   []string
 	warnWaste bool
+	// gpuRunning and gpuFinished are the GPU jobs monitoring is asked
+	// about; with gpuStat (GPU use from accounting) sstat samples the
+	// running ones every minute instead.
+	gpuStat                 bool
+	gpuRunning, gpuFinished []metrics.Job
+	// arrayTasks are the user's running array task IDs, sorted; own maps
+	// them ("13_1") to their own job numbers (see Sources.ArrayOwn) and
+	// ownAsked is the set own was read for, so it is read again only when
+	// the running tasks change.
+	arrayTasks, ownAsked []string
+	own                  map[string]string
+	ownFailed            time.Time // last failed read, retried after ownRetry
+	myJobs               []model.Job
+	// holders are the GPUs each running job holds by the cluster query, which
+	// shows --gpus jobs that squeue -o does not.
+	holders map[string]int
 	// notify (a notice or hook on job end) and hasJobs keep the user's jobs
 	// query lightly idle, so notices stay timely when sdash is left alone.
 	notify, hasJobs bool
@@ -64,6 +82,9 @@ func (v *viewState) get() viewState {
 	return viewState{
 		detailID: v.detailID, detailVerify: v.detailVerify, historyDays: v.historyDays, pendingParts: slices.Clone(v.pendingParts), fromAll: v.fromAll, fromAllAt: v.fromAllAt,
 		running: slices.Clone(v.running), warnWaste: v.warnWaste, notify: v.notify, hasJobs: v.hasJobs,
+		gpuStat: v.gpuStat, gpuRunning: slices.Clone(v.gpuRunning), gpuFinished: slices.Clone(v.gpuFinished),
+		arrayTasks: slices.Clone(v.arrayTasks), ownAsked: slices.Clone(v.ownAsked), own: maps.Clone(v.own), holders: maps.Clone(v.holders),
+		ownFailed: v.ownFailed, myJobs: v.myJobs,
 	}
 }
 
@@ -131,11 +152,15 @@ func intervalMap(iv config.Intervals) map[string]time.Duration {
 	return map[string]time.Duration{
 		"myjobs": iv.MyJobs, "alljobs": iv.AllJobs, "cluster": iv.Cluster, "queuerank": iv.QueueRank,
 		"nodes": iv.Nodes, "partitions": iv.Partitions, "reservations": iv.Resv,
-		"jobdetail": max(detailEvery, iv.MyJobs), "history": iv.History, "fairshare": iv.Fairshare, "sprio": iv.Fairshare,
+		"arrayown": iv.MyJobs, "jobdetail": max(detailEvery, iv.MyJobs), "history": iv.History, "fairshare": iv.Fairshare, "sprio": iv.Fairshare,
 		"storage": iv.Storage, "limits": 10 * time.Minute, "mystats": iv.Stats, "groups": time.Hour,
-		"sdiag": 2 * time.Minute,
+		"sdiag": 2 * time.Minute, "gpuuse": max(iv.Stats/5, time.Minute),
 	}
 }
+
+// hiddenGPU is how often GPU use refreshes while neither Jobs nor Usage is
+// open, for the GPU alerts.
+const hiddenGPU = 5 * time.Minute
 
 // overviewCallsPerMinute estimates the Slurm calls a minute with the
 // Overview open and pending jobs queued; TestDoctorEstimate keeps it near
@@ -152,7 +177,7 @@ func overviewCallsPerMinute(iv config.Intervals) float64 {
 
 // addCollectors registers data sources and their refresh intervals.
 func addCollectors(s *state.Scheduler, src *state.Sources, site parse.ClusterInfo, iv *state.Intervals, vs *viewState,
-	storageFn func(context.Context) ([]model.Quota, error),
+	storageFn func(context.Context) ([]model.Quota, error), gpu *state.GPUCollector,
 ) {
 	fixed := func(name string) func() time.Duration { return func() time.Duration { return iv.Get(name) } }
 	add := func(name string, opt state.Options, fn func(ctx context.Context) (any, error)) {
@@ -169,8 +194,18 @@ func addCollectors(s *state.Scheduler, src *state.Sources, site parse.ClusterInf
 			parts := state.PartitionsOfPending(jobs)
 			prev := vs.get().pendingParts
 			running := runningToSample(jobs)
+			cur := vs.get()
+			gpus := state.MonitoredRunningOwn(jobs, src.Cmd.User, time.Now(), cur.own, cur.holders)
+			arrays := runningArrayTasks(jobs)
+			if st := vs.get(); st.gpuStat && state.HasGPU(gpus) && !state.HasGPU(st.gpuRunning) {
+				defer s.Refresh("mystats") // the first GPU jobs are sampled at once
+			}
+			if st := vs.get(); len(arrays) > 0 && !slices.Equal(arrays, st.ownAsked) {
+				defer s.Refresh("arrayown") // new running tasks are looked up at once
+			}
 			vs.set(func(v *viewState) {
 				v.pendingParts, v.running, v.hasJobs = parts, running, len(jobs) > 0
+				v.gpuRunning, v.arrayTasks, v.myJobs = gpus, arrays, jobs
 				if v.detailID != "" {
 					found := false
 					for _, j := range jobs {
@@ -190,6 +225,29 @@ func addCollectors(s *state.Scheduler, src *state.Sources, site parse.ClusterInf
 			}
 		}
 		return jobs, err
+	})
+	// Own job numbers of running array tasks, so they join the cluster's
+	// allocations and monitoring; only while some run.
+	add("arrayown", state.Options{
+		Timeout: state.TimeoutQueueRank, Tabs: []string{model.TabJobs, model.TabQueue}, HiddenMin: hiddenGPU,
+		Active: func() bool {
+			st := vs.get()
+			retry := !st.ownFailed.IsZero() && time.Since(st.ownFailed) > ownRetry
+			return len(st.arrayTasks) > 0 && (retry || !slices.Equal(st.arrayTasks, st.ownAsked))
+		},
+	}, func(ctx context.Context) (any, error) {
+		asked := vs.get().arrayTasks
+		own, err := src.ArrayOwn(ctx)
+		if err != nil {
+			vs.set(func(v *viewState) { v.ownAsked, v.ownFailed = asked, time.Now() })
+			return own, err
+		}
+		// No refresh of myjobs from here: short tasks would make the two loop.
+		vs.set(func(v *viewState) {
+			v.own, v.ownAsked, v.ownFailed = own, asked, time.Time{}
+			v.gpuRunning = state.MonitoredRunningOwn(v.myJobs, src.Cmd.User, time.Now(), own, v.holders)
+		})
+		return own, nil
 	})
 	// Everyone's jobs: only while the Queue tab is open, and every minute
 	// at most on large clusters.
@@ -224,6 +282,12 @@ func addCollectors(s *state.Scheduler, src *state.Sources, site parse.ClusterInf
 		return iv.Get("cluster")
 	}, Fn: func(ctx context.Context) (any, error) {
 		d, err := src.Cluster(ctx, nil)
+		if err == nil {
+			holders := state.GPUHolders(d.Jobs)
+			if !maps.Equal(holders, vs.get().holders) {
+				vs.set(func(v *viewState) { v.holders = holders })
+			}
+		}
 		mu.Lock()
 		large = len(d.Jobs) > state.LargeCluster
 		mu.Unlock()
@@ -265,7 +329,12 @@ func addCollectors(s *state.Scheduler, src *state.Sources, site parse.ClusterInf
 				if days == 0 {
 					days = 7
 				}
-				return src.History(ctx, days)
+				h, err := src.History(ctx, days)
+				if err == nil && gpu != nil {
+					finished := state.MonitoredFinished(h.Jobs)
+					vs.set(func(v *viewState) { v.gpuFinished = finished })
+				}
+				return h, err
 			})
 	}
 	if caps.HasSacct && !site.AccountingOff() {
@@ -274,12 +343,30 @@ func addCollectors(s *state.Scheduler, src *state.Sources, site parse.ClusterInf
 			func(ctx context.Context) (any, error) { return src.Limits(ctx) })
 	}
 	if caps.HasSstat && !site.NoUsageGather() {
-		// Live use of long-running jobs, for the idle-job warning: one
-		// sstat call per StatBatch jobs, only when there are such jobs.
-		add("mystats", state.Options{
-			Timeout: state.TimeoutStats,
-			Active:  func() bool { st := vs.get(); return st.warnWaste && len(st.running) > 0 },
-		}, func(ctx context.Context) (any, error) { return src.MyStats(ctx, vs.get().running) })
+		// Live use of running jobs, for the idle-job warning and, where
+		// accounting records GPU use, the Jobs tab's GPU column: one sstat
+		// call per StatBatch jobs, only when there are such jobs. GPU jobs
+		// are sampled every minute while Jobs is open.
+		s.Add(state.Func{N: "mystats", I: func() time.Duration {
+			if st := vs.get(); st.gpuStat && state.HasGPU(st.gpuRunning) {
+				return min(iv.Get("gpuuse"), iv.Get("mystats"))
+			}
+			return iv.Get("mystats")
+		}, Fn: func(ctx context.Context) (any, error) { st := vs.get(); return src.MyStats(ctx, statIDs(&st)) }}, state.Options{
+			Timeout: state.TimeoutStats, Tabs: []string{model.TabJobs}, HiddenMin: hiddenGPU,
+			Active: func() bool { st := vs.get(); return statIDs(&st) != nil },
+		})
+	}
+	if gpu != nil {
+		// GPU use from monitoring: no Slurm calls, one query batch a minute
+		// while Jobs or Usage is open.
+		add("gpuuse", state.Options{
+			Timeout: 2 * time.Minute, Tabs: []string{model.TabJobs, model.TabUsage}, HiddenMin: hiddenGPU,
+			Active: func() bool { st := vs.get(); return len(st.gpuRunning)+len(st.gpuFinished) > 0 },
+		}, func(ctx context.Context) (any, error) {
+			st := vs.get()
+			return gpu.Collect(ctx, st.gpuRunning, st.gpuFinished)
+		})
 	}
 	if caps.HasSshare {
 		add("fairshare", state.Options{Timeout: state.TimeoutFairshare}, func(ctx context.Context) (any, error) { return src.Fairshare(ctx) })
@@ -337,11 +424,18 @@ func (a *app) runDashboard(ctx context.Context) error {
 		return q, nil
 	}
 
-	vs := &viewState{historyDays: 7, warnWaste: cfg.WarnWaste, notify: cfg.Notify || cfg.NotifyCommand != ""}
 	sched := state.NewScheduler(clock, uint64(time.Now().UnixNano()))
 	live := state.NewIntervals(intervalMap(cfg.Intervals()))
 	sched.SetManual(cfg.Intervals().Manual)
-	addCollectors(sched, rt.sources, rt.store.Site, live, vs, storageFn)
+	var gpu *state.GPUCollector
+	if !isDemo {
+		gpu = a.gpuCollector(cfg, rt.store)
+	}
+	vs := &viewState{
+		historyDays: 7, warnWaste: cfg.WarnWaste, notify: cfg.Notify || cfg.NotifyCommand != "",
+		gpuStat: rt.store.GPUBackend == state.GPUFromAccounting,
+	}
+	addCollectors(sched, rt.sources, rt.store.Site, live, vs, storageFn, gpu)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sched.Start(runCtx)
@@ -357,7 +451,9 @@ func (a *app) runDashboard(ctx context.Context) error {
 		StateDir: a.stateDir(isDemo), CacheDir: a.paths.CacheDir, Log: a.log, Now: time.Now,
 		Interval: live.Get, OnViewState: vs.onViewState, Getenv: a.env.Getenv, LogFS: a.logFS(),
 		OnConfig: func(c config.Config) {
-			vs.set(func(v *viewState) { v.warnWaste, v.notify = c.WarnWaste, c.Notify || c.NotifyCommand != "" })
+			vs.set(func(v *viewState) {
+				v.warnWaste, v.notify = c.WarnWaste, c.Notify || c.NotifyCommand != ""
+			})
 			sched.Nudge()
 		},
 		ApplyRefresh: func(iv config.Intervals) {
@@ -369,6 +465,7 @@ func (a *app) runDashboard(ctx context.Context) error {
 	if !isDemo {
 		opt.ConfigPath, opt.ConfigLayers = a.configPath(), a.configLayers()
 	}
+	opt.ShellEnv = a.profileEnv()
 	if isDemo {
 		opt.DuRunner, opt.HasIonice = rt.runner, true
 	} else {
@@ -377,7 +474,7 @@ func (a *app) runDashboard(ctx context.Context) error {
 		opt.HasIonice = err == nil
 	}
 	if hook := cfg.NotifyCommand; hook != "" && !isDemo {
-		hr := execx.NewReal(execx.Options{Logger: a.log, MaxConcurrent: 1, DefaultTimeout: notify.HookTimeout})
+		hr := execx.NewReal(execx.Options{Logger: a.log, MaxConcurrent: 1, DefaultTimeout: notify.HookTimeout, BaseEnv: a.profileEnv()})
 		opt.Hook = func(e notify.Event) error { return notify.RunHook(runCtx, hr, hook, e) }
 	}
 	if !isDemo {
@@ -431,6 +528,56 @@ const statAge = 25 * time.Minute
 
 // maxSampled bounds how many jobs the idle-job warning samples.
 const maxSampled = 3 * state.StatBatch
+
+// ownRetry is how soon a failed array-number read is tried again.
+const ownRetry = 5 * time.Minute
+
+// statIDs are the jobs mystats samples, at most maxSampled: the ones the
+// idle-job warning judges, and running GPU jobs when accounting records GPU
+// use (gpuStat); nil for none.
+func statIDs(st *viewState) []string {
+	var ids []string
+	if st.warnWaste {
+		ids = append(ids, st.running...)
+	}
+	if st.gpuStat {
+		task := map[string]bool{} // sstat is not asked about array tasks
+		for _, o := range st.own {
+			task[o] = true
+		}
+		for _, j := range st.gpuRunning {
+			if j.GPU && !task[j.ID] && !slices.Contains(ids, j.ID) {
+				ids = append(ids, j.ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids[:min(len(ids), maxSampled)]
+}
+
+// runningArrayTasks lists the IDs of the running array tasks, sorted.
+func runningArrayTasks(jobs []model.Job) []string {
+	var ids []string
+	for _, j := range jobs {
+		if j.State == model.StateRunning && j.ID.IsArray() && !strings.HasPrefix(j.ID.TaskSpec, "[") {
+			ids = append(ids, j.ID.Raw)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// arrayOwn is the own numbers of running array tasks for a one-shot command.
+func (rt *slurmRuntime) arrayOwn(ctx context.Context, jobs []model.Job) map[string]string {
+	if len(runningArrayTasks(jobs)) == 0 {
+		return nil
+	}
+	own, err := rt.sources.ArrayOwn(ctx)
+	rt.fail("arrayown", err)
+	return own
+}
 
 // runningToSample lists the user's plain running jobs old enough to judge,
 // longest running first.

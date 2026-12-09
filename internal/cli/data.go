@@ -175,7 +175,7 @@ func newJobsCmd(a *app) *cobra.Command {
 			if all {
 				jobs, scope = st.AllJobs.Data, "all"
 			}
-			jobs = state.JoinJobs(jobs, st.Cluster.Data.Jobs, st.QueueRank.Data)
+			jobs = state.JoinJobsOwn(jobs, st.Cluster.Data.Jobs, st.QueueRank.Data, rt.arrayOwn(ctx, jobs))
 			doc := report.Jobs(report.NewHeader(st, a.clock()), scope, jobs)
 			switch {
 			case asJSON:

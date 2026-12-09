@@ -60,6 +60,11 @@ func History(raw []byte) (jobs []model.HistoryJob, warns []model.ParseWarning) {
 					gpuUtil[parent] = math.Max(gpuUtil[parent], v/100)
 				}
 			}
+			if m, ok := usage["gres/gpumem"]; ok {
+				if mb, err := units.MemMB(m, 0); err == nil {
+					jobs[i].GPUMemMB = max(jobs[i].GPUMemMB, mb)
+				}
+			}
 			cpu, _, err := units.ParseDuration(f[12])
 			fe.set(err)
 			stepCPU[parent] += cpu
@@ -119,6 +124,9 @@ func History(raw []byte) (jobs []model.HistoryJob, warns []model.ParseWarning) {
 			NodeList:       nodes,
 			WorkDir:        f[19],
 		}
+		if f[1] != f[0] && model.IsPlainJobID(f[1]) {
+			h.RawID = f[1]
+		}
 		if fe.err != nil {
 			w.add(n, line, "%v", fe.err)
 			return
@@ -134,6 +142,8 @@ func History(raw []byte) (jobs []model.HistoryJob, warns []model.ParseWarning) {
 		util, ok := gpuUtil[key]
 		if !ok {
 			util = -1
+		} else {
+			util = min(util/float64(max(jobs[i].GPUs, 1)), 1) // summed over the job's GPUs
 		}
 		jobs[i].ComputeEfficiency(util)
 	}

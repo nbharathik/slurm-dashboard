@@ -23,6 +23,7 @@
       "PeakMemMB": 9728,
       "GPUs": 1,
       "GPUType": "",
+      "GPUMemMB": 40960,
       "Nodes": 1,
       "NodeList": [
         "gpu01"
@@ -268,6 +269,7 @@
       "PeakMemMB": 3072,
       "GPUs": 0,
       "GPUType": "",
+      "RawID": "709",
       "Nodes": 1,
       "NodeList": [
         "gpu03"

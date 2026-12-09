@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -786,14 +787,22 @@ func TestRerunWithoutStoredScripts(t *testing.T) {
 }
 
 func TestWarningNotices(t *testing.T) {
+	// The CPU job align barely uses its CPUs. (GPU jobs are judged by their GPUs.)
+	idle := func(f *fixture) map[string]model.JobStat {
+		out := maps.Clone(f.st.MyStats.Data)
+		s := out["4104"]
+		s.NTasks, s.TotalCPU = max(s.NTasks, 1), time.Duration(0.05*32*float64(2*time.Hour+5*time.Minute))
+		out["4104"] = s
+		return out
+	}
 	f := newScenarioFixture(t, "hetero", 5*time.Minute)
 	a := f.app(t, 140, 40, false)
-	stats := state.Update{Source: "mystats", Data: f.st.MyStats.Data, At: f.clock.Now()}
+	stats := state.Update{Source: "mystats", Data: idle(f), At: f.clock.Now()}
 
 	if cmd := a.applyUpdate(stats); cmd == nil {
 		t.Error("a new warning should ring the bell")
 	}
-	for _, want := range []string{"4102 notebook uses 12% of its 4 CPUs", "ask for less next time"} {
+	for _, want := range []string{"4104 align uses 5% of its 32 CPUs", "ask for less next time"} {
 		if !strings.Contains(a.flash.text, want) {
 			t.Errorf("flash %q lacks %q", a.flash.text, want)
 		}
@@ -809,11 +818,11 @@ func TestWarningNotices(t *testing.T) {
 	quiet := newScenarioFixture(t, "hetero", 5*time.Minute)
 	quiet.opt.Config.Notify = false
 	b := quiet.app(t, 140, 40, false)
-	b.applyUpdate(state.Update{Source: "mystats", Data: quiet.st.MyStats.Data, At: quiet.clock.Now()})
+	b.applyUpdate(state.Update{Source: "mystats", Data: idle(quiet), At: quiet.clock.Now()})
 	if b.flash.text != "" {
 		t.Errorf("notify off, but flashed %q", b.flash.text)
 	}
-	if !strings.Contains(screen(b), "4102 notebook uses 12% of its 4 CPUs") {
+	if !strings.Contains(screen(b), "4104 align uses 5% of its 32 CPUs") {
 		t.Errorf("the alert should still show:\n%s", screen(b))
 	}
 }

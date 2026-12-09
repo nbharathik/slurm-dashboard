@@ -100,7 +100,7 @@ var Settings = []Setting{
 	},
 	{
 		Key: "warn_waste", Label: "Idle-job warning", Screen: true, Group: "Alerts",
-		Help: "after 30 minutes, note a running job that leaves most of its CPUs, memory or GPUs idle (one sstat call every 5 minutes)",
+		Help: "after 30 minutes, note a running job that leaves most of its CPUs, memory or GPUs idle (one sstat call every 5 minutes; with GPU use from accounting, running GPU jobs are also sampled about every minute while Jobs is open, until refresh is manual)",
 		Bool: func(c *Config) *bool { return &c.WarnWaste },
 	},
 	{

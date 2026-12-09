@@ -2,12 +2,34 @@ package slurm
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/nbharathik/slurm-dashboard/internal/execx"
 )
+
+func TestCancelledProbeNotCached(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := CachedProbe(ctx, probeFake("slurm 24.11.5\n"), "alice", dir, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "capabilities.json")); err == nil {
+		t.Fatal("a cancelled probe was cached")
+	}
+}
+
+func TestTransientPhrases(t *testing.T) {
+	for _, s := range []string{"sacct: error: slurm_persist_conn_open: Connection timed out", "Zero Bytes were transmitted or received"} {
+		if !transient(errors.New(s)) {
+			t.Errorf("%q should be transient", s)
+		}
+	}
+}
 
 // A probe that failed because slurmdbd was down is retried after
 // RetryTTL, not after a day; a feature that is simply missing stays cached.

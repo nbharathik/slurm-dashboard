@@ -104,7 +104,7 @@ fresh verification that the job belongs to your operating-system user.
 | `e` (Queue) | When will it start? |
 | `l` / `e` / `o` | Output log / error log / open in `$PAGER` |
 | `t` | Shell inside the running job |
-| `g` | Sample its GPU use once |
+| `g` | Sample its GPU use once with `nvidia-smi` (where GPU use is not recorded) |
 | `v` | Batch script |
 | `n` (Jobs, Queue) | Open the node the job runs on |
 | `m` | Menu of every action |
@@ -113,6 +113,25 @@ fresh verification that the job belongs to your operating-system user.
 sdash only acts on your own jobs. Cancel and requeue always show the
 command first; hold and release do too when several jobs are selected
 (`confirm = "all"` asks every time).
+
+Where GPU use is recorded (see [GPU use](config.md#gpu-use)), the Jobs
+table gains a GPU USE column (busy bar and percent, then the busiest GPU's
+memory against its size), and a running GPU job's card shows, without a key
+press:
+
+| Line | Says |
+| --- | --- |
+| busy | GPU busy time as a bar: solid now, shaded up to the peak so far |
+| VRAM | GPU memory at its peak against the GPU's size |
+| each | One small bar per GPU, and the GPUs doing nothing |
+| fits | A smaller GPU type that would hold the peak, after 30 minutes |
+
+With monitoring, the card's CPU and Mem lines also show now and peak
+(`3.2 now, 7.5 peak of 16 cores`), for any running job.
+
+A pending GPU job's card says what earlier runs of the same name peaked at,
+and a smaller GPU that would do. A memory peak above the request of a job
+still running is file cache (data read or written), not a shortage.
 
 `:node` opens the node the open job runs on (or `:node NAME`), and
 `:export csv` or `:export json` saves the table as shown, filter and sort
@@ -143,19 +162,48 @@ Tab 5 (Usage) sums up your finished jobs over the last 1, 7 or 30 days
 | Line | Says |
 | --- | --- |
 | Jobs | How many finished, how many failed and the most common way, CPU and GPU hours |
-| Idle | CPU, memory and GPU time your completed jobs asked for and did not use |
+| Idle | CPU, memory and GPU time your jobs asked for and did not use |
+| GPUs | GPU-hours per GPU type and how busy they were (when GPU use is recorded) |
 | Limits | The account and QOS limits closest to being hit, e.g. `CPUs in use 60 of 64 (94%)` |
 | Priority | Your fairshare, and whether it helps or holds you back |
-| Wasteful | The completed jobs that wasted the most; the IDLE column sorts them (`:sort waste desc`) |
+| Wasteful | The jobs that wasted the most; the IDLE column sorts them (`:sort waste desc`) |
 
 Lines a cluster cannot fill say why in one line (no accounting, limits
 hidden by the site, `priority/basic`). The panel shrinks on small
 terminals. `sdash usage [--days N] [--json]` prints the same, and `n` on
 a wasteful job reruns it with the right-size suggestions.
 
-Idle time counts completed jobs only. It compares CPU time with what the
-job held, the peak memory with what it asked for, and GPU utilisation when
-the site records it (`gres/gpuutil`). Memory peaks are estimates.
+Idle time counts completed jobs and jobs that ran at least 30 minutes
+before they timed out, failed or were cancelled (node failures excepted). It
+compares CPU time with what jobs without GPUs held (a GPU job is judged by
+its GPUs: few busy CPUs is normal there), the peak memory of completed jobs
+with what they asked for, and GPU utilisation where it is recorded
+(`gres/gpuutil`, or monitoring, see [GPU use](config.md#gpu-use)).
+
+Each header names the figure below it: `CPU avg`, `RAM peak` (host
+memory, against the `--mem` asked for, e.g. `22 of 32G`), `GPU avg` and
+`VRAM peak` (against one GPU's size, e.g. `62 of 80G`). Once some job has
+the other figure too, the header turns to `avg/peak` and the cells show
+both. From 140 columns a bar sits beside each figure: solid to the average,
+shaded to the peak, against what the job held.
+
+| Measure | Average | Peak |
+| --- | --- | --- |
+| CPU | Slurm | monitoring |
+| RAM | monitoring | Slurm |
+| GPU | monitoring or `gres/gpuutil` | monitoring |
+| VRAM | monitoring | monitoring or `gres/gpumem` |
+
+Slurm keeps only totals and maximums, so without a Prometheus with CPU,
+memory and GPU metrics (see [GPU use](config.md#gpu-use)) each measure has
+one figure. A GPU job's CPU is grey, and so is RAM above the request (file
+cache): neither is waste. `g` groups the runs of each job name
+(trailing run numbers such as `_12` dropped) and GPU type into one row, most
+idle first, like `sdash utilisation`; `enter` on a group lists its runs.
+
+Memory peaks are estimates. A peak above the request in a job that did not
+run out of memory shows as `>100%`: Slurm counted file cache (data the job
+read or wrote), which the kernel frees instead of killing the job.
 
 ## Storage over time
 
@@ -177,13 +225,22 @@ running: readings (at most one an hour per location and scope, kept 90 days) go 
 | Setting | Does |
 | --- | --- |
 | `warn_time_left` (default `10m`) | A running job close to its time limit raises `812 train has 9m left: checkpoint or save now`. `off` turns it off |
-| `warn_waste` (default on) | After 30 minutes, a job that uses under 20% of its CPUs, 10% of its memory or 20% of its GPU time raises a note to ask for less next time |
+| `warn_waste` (default on) | After 30 minutes, a job that uses under 20% of its CPUs, 10% of its memory or 20% of its GPU time raises a note to ask for less next time (GPU jobs are judged by their GPUs). With GPU monitoring, also a GPU job that has not touched its GPU after 3 minutes, one never more than 20% busy, and one using under a quarter of a big GPU's memory, with a smaller GPU that would do |
 
 Each warning appears on the Overview and is announced once with the
 message line, the bell and a desktop notice (if `notify` is on). The idle
 check costs one `sstat` call per 20 running jobs every 5 minutes, only
 while you have jobs older than 25 minutes. It skips array tasks, which
 `sstat` cannot tell apart, and clusters without job accounting gather.
+
+## Job arrays
+
+A folded array row shows what its running tasks hold, and `WHERE` starts
+with the number of tasks still waiting. A pending range row shows the total
+its tasks ask for. A task's card adds what each task asks for, what is in
+use and what waits. `jobs --json` and `queue --json` give the two apart as
+`cpus_in_use`, `gpus_in_use`, `cpus_waiting` and `gpus_waiting`. The `gpu:`
+filter compares one task's GPUs, not the whole array's.
 
 ## Filters
 
@@ -206,6 +263,7 @@ names as columns; a cell that starts like a formula gets a leading `'`.
 | `sdash nodes [NAME]` | Every node, or one in detail (`--gpu`, `--cpu`, `--state drained`, `--partitions`) |
 | `sdash free --gpus 1 --gpu-type h200` | Where a job fits now, or soonest (`--test` asks the scheduler) |
 | `sdash usage [--days 30]` | What your jobs used and wasted, limits and fairshare |
+| `sdash utilisation [--days 30]` | Your running jobs' CPU, memory, GPU busy time and GPU memory, and finished GPU jobs by name with idle GPU-hours (`util` for short; `--json`) |
 | `sdash history [JOBID] [--days 30]` | Finished jobs with efficiency, or one job's card |
 | `sdash why ID` | Why a job is pending |
 | `sdash wait ID...` | Wait until jobs end and print how; exits 0 only if all completed (`--hook` runs `notify_command`) |
@@ -214,6 +272,9 @@ names as columns; a cell that starts like a formula gets a leading `'`.
 | `sdash config` | Your settings and where each comes from (`sdash config edit`) |
 | `sdash doctor [--report]` | Check Slurm, accounting, PATH, terminal, config, and what this cluster offers; `--report` prints an anonymised block for an issue |
 | `sdash update [--check]` | Update (SHA-256; optional signature/provenance check) |
+
+In `usage --json`, `waste.*` counts the jobs the Usage tab judges: completed
+ones and others that ran 30 minutes; `*_jobs` says how many each figure covers.
 
 `--profile NAME` runs against another cluster from the same login node.
 `--demo[=NAME]` uses a simulated one; write the `=`.

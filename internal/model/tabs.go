@@ -17,6 +17,9 @@ const (
 // OptionalTabs come after Tabs when turned on in the settings.
 var OptionalTabs = []Tab{{TabScheduler, "Scheduler"}}
 
+// AllTabs is Tabs then OptionalTabs, the order of the number keys.
+func AllTabs() []Tab { return append(Tabs[:len(Tabs):len(Tabs)], OptionalTabs...) }
+
 // Tab is one tab: its stable name and its label.
 type Tab struct{ Name, Title string }
 
@@ -49,7 +52,7 @@ func ResolveTab(name string) (tab string, gpuOnly, ok bool) {
 	if a, found := aliases[name]; found {
 		return a.tab, a.gpuOnly, true
 	}
-	for _, t := range append(Tabs[:len(Tabs):len(Tabs)], OptionalTabs...) {
+	for _, t := range AllTabs() {
 		if t.Name == name {
 			return t.Name, false, true
 		}

@@ -3,6 +3,7 @@ package views
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nbharathik/slurm-dashboard/internal/insights"
@@ -32,9 +34,11 @@ var historyColumns = []layout.Column{
 	{ID: "state", Title: "STATE", Priority: 1, Min: 5, Max: 16},
 	{ID: "exit", Title: "EXIT", Priority: 3, Min: 4, Max: 6, Right: true},
 	{ID: "elapsed", Title: "ELAPSED", Priority: 2, Min: 8, Max: 14},
-	{ID: "cpu", Title: "CPU%", Priority: 2, Min: 4, Max: 5, Right: true},
-	{ID: "mem", Title: "MEM%", Priority: 2, Min: 4, Max: 5, Right: true},
-	{ID: "gpus", Title: "GPU", Priority: 3, Min: 3, Max: 4, Right: true},
+	{ID: "cpu", Title: "CPU avg", Priority: 2, Min: 4, Max: 16},
+	{ID: "mem", Title: "RAM peak", Priority: 2, Min: 4, Max: 22},
+	{ID: "gpus", Title: "GPUS", Priority: 3, Min: 4, Max: 4, Right: true},
+	{ID: "gpuutil", Title: "GPU avg", Priority: 2, Min: 4, Max: 16},
+	{ID: "vram", Title: "VRAM peak", Priority: 2, Min: 4, Max: 22},
 	{ID: "waste", Title: "IDLE", Priority: 2, Min: 4, Max: 6, Right: true},
 	{ID: "partition", Title: "PART", Priority: 4, Min: 4, Max: 12},
 	{ID: "end", Title: "END", Priority: 3, Min: 5, Max: 12},
@@ -59,6 +63,23 @@ type Usage struct {
 	summary  historySummary
 	sum      insights.Summary // of every finished job in the range, ignoring the filter
 	acct     insights.Account
+	// gpuUse is each GPU job's measured use; hasUtil and hasVRAM show
+	// their columns only when some job has the figure.
+	gpuUse           map[string]model.GPUUse
+	hasUtil, hasVRAM bool
+	// host is CPU and memory average and peak from monitoring, by job ID.
+	host map[string]model.GPUUse
+	// grouped shows one row per job name and GPU type (g); groups holds
+	// them by row ID.
+	grouped bool
+	groups  map[string]insights.RunGroup
+	group   *insights.RunGroup // the group whose runs are listed (enter on a group)
+	types   []insights.TypeUse
+	bars    bool                  // the table is wide enough for bars (barsFrom)
+	figs    map[string][4]figures // by row ID, to redraw the cells when bars change
+	// pairs marks the measures (measureIDs order) where some row has both
+	// average and peak, so the column shows "avg/peak".
+	pairs [4]bool
 }
 
 type historySummary struct {
@@ -176,12 +197,26 @@ func (v *Usage) Selected() (model.HistoryJob, bool) {
 // Refresh implements View.
 func (v *Usage) Refresh(ctx *Context) {
 	data := ctx.Store.History.Data
+	past := ctx.Store.GPU.Data.Past
 	// sacct also reports queued and running jobs; the Jobs tab has those.
 	v.jobs = v.jobs[:0]
+	v.gpuUse, v.host = map[string]model.GPUUse{}, map[string]model.GPUUse{}
+	v.hasUtil, v.hasVRAM = false, false
 	for _, j := range data.Jobs {
-		if !j.State.IsActive() {
-			v.jobs = append(v.jobs, j)
+		if j.State.IsActive() {
+			continue
 		}
+		if u, ok := past[j.InternalID()]; ok && u.HasHost() {
+			v.host[j.ID.Raw] = u
+		}
+		j = insights.WithGPUUse(j, past)
+		if j.GPUs > 0 {
+			g := insights.HistoryGPUUse(j, past)
+			v.gpuUse[j.ID.Raw] = g
+			v.hasUtil = v.hasUtil || g.Util >= 0
+			v.hasVRAM = v.hasVRAM || g.MemPeakMB >= 0
+		}
+		v.jobs = append(v.jobs, j)
 	}
 	v.byID = make(map[string]model.HistoryJob, len(v.jobs))
 	for _, j := range v.jobs {
@@ -189,7 +224,7 @@ func (v *Usage) Refresh(ctx *Context) {
 	}
 	var shown []model.HistoryJob
 	for _, j := range v.jobs {
-		if v.filter.Match(asJob(j)) {
+		if v.filter.Match(asJob(j)) && v.inGroup(j, ctx.Store.Nodes.Data) {
 			shown = append(shown, j)
 		}
 	}
@@ -197,36 +232,312 @@ func (v *Usage) Refresh(ctx *Context) {
 	v.summary = summariseHistory(shown)
 	v.sum = insights.Summarise(v.jobs, v.days, ctx.Store.UID)
 	v.acct = insights.BuildAccount(ctx.Store.UsageInput())
-	v.table.Cols = v.columns(ctx.Config.Detailed())
 	v.table.SortCol, v.table.SortDesc = v.sortCol, v.sortDesc
 	v.table.Empty = fmt.Sprintf("No finished jobs in the last %s.", rangeLabel(v.days))
 	if !ctx.Store.Caps.HasSacct && ctx.Store.Caps.Version != "" {
 		v.table.Empty = "This cluster keeps no job accounting (no slurmdbd), so there is no history to show."
 	}
-	if !v.filter.Empty() {
+	if !v.filter.Empty() || v.group != nil {
 		v.table.Empty = "No jobs match the filter. Press esc to clear it."
 	}
+	nodes := ctx.Store.Nodes.Data
+	v.types = insights.GPUTypeUse(v.jobs, nodes, past)
 	rows := make([]components.Row, 0, len(shown))
-	for _, j := range shown {
-		rows = append(rows, v.row(ctx, j))
+	v.groups, v.pairs = nil, [4]bool{}
+	v.figs = make(map[string][4]figures, len(shown))
+	if v.grouped {
+		v.groups = map[string]insights.RunGroup{}
+		groups := insights.GroupRuns(shown, nodes, past)
+		figs := make([][4]figures, len(groups))
+		for i, g := range groups {
+			figs[i] = groupFigures(ctx, g)
+			v.notePairs(figs[i])
+		}
+		for i, g := range groups {
+			id := "grp:" + g.Name + "|" + g.GPUType
+			v.groups[id] = g
+			v.figs[id] = figs[i]
+			rows = append(rows, v.groupRow(ctx, id, g, figs[i]))
+		}
+	} else {
+		figs := make([][4]figures, len(shown))
+		for i, j := range shown {
+			figs[i] = v.jobFigures(ctx, j)
+			v.notePairs(figs[i])
+		}
+		for i, j := range shown {
+			v.figs[j.ID.Raw] = figs[i]
+			rows = append(rows, v.row(ctx, j, figs[i]))
+		}
 	}
+	v.table.Cols = v.columns(ctx.Config.Detailed())
 	v.table.SetRows(rows)
 	if _, ok := v.byID[v.detail]; !ok {
 		v.detail = ""
 	}
 }
 
+// barsFrom is the width from which the table draws bars beside the numbers.
+const barsFrom = 140
+
 // columns are the table's columns: the exit code, GPU count and partition
-// only in the detailed layout.
+// only in the detailed layout. Each measure's header names its figure:
+// "avg" or "peak" alone, "avg/peak" once some job has both.
 func (v *Usage) columns(detailed bool) []layout.Column {
 	var out []layout.Column
 	for _, c := range historyColumns {
-		if !detailed && slices.Contains(usageDetailed, c.ID) {
+		switch {
+		case !detailed && slices.Contains(usageDetailed, c.ID),
+			c.ID == "gpuutil" && !v.hasUtil, c.ID == "vram" && !v.hasVRAM:
 			continue
+		}
+		if i := slices.Index(measureIDs, c.ID); i >= 0 && v.pairs[i] {
+			c.Title = strings.Fields(c.Title)[0] + " avg/peak"
 		}
 		out = append(out, c)
 	}
 	return out
+}
+
+// measureIDs are the columns of the four measures, in figures order.
+var measureIDs = []string{"cpu", "mem", "gpuutil", "vram"}
+
+// useBarWidth is the bar width in a measure's cell.
+const useBarWidth = 6
+
+// figures is one measure of a job as average and peak; -1 when not
+// recorded. The bar is drawn against what the job held.
+type figures struct {
+	avg, peak       float64 // fractions of what was held, for the bar
+	avgNum, peakNum float64 // as printed: percent or GiB
+	percent         bool    // a percent, else GiB
+	ofGiB           float64 // what was held in GiB ("of 460G"), 0 when unknown
+	peakFirst       bool    // the figure Slurm keeps is the peak (RAM, VRAM)
+	style           lipgloss.Style
+	faint           bool // grey: not waste (a GPU job's CPU, RAM above the request)
+}
+
+// has reports whether either figure is known.
+func (f figures) has() bool { return f.avgNum >= 0 || f.peakNum >= 0 }
+
+// render is one cell: a bar (when bars) beside the figure, or "avg/peak"
+// when the column shows both (pair).
+func (f figures) render(ctx *Context, pair, bars bool) string {
+	th := ctx.Theme
+	if !f.has() {
+		return components.Dash(th)
+	}
+	num := func(v float64) string {
+		switch {
+		case v < 0:
+			return "-"
+		case !f.percent && v < 10:
+			return strconv.FormatFloat(v, 'f', 1, 64)
+		}
+		return strconv.Itoa(int(math.Round(v)))
+	}
+	var text string
+	switch {
+	case pair:
+		text = num(f.avgNum) + "/" + num(f.peakNum)
+	case f.peakFirst:
+		text = num(f.peakNum)
+	default:
+		text = num(f.avgNum)
+	}
+	switch {
+	case f.percent:
+		text += "%"
+	case f.ofGiB > 0:
+		text += " of " + strconv.Itoa(int(math.Round(f.ofGiB))) + "G"
+	default:
+		text += "G"
+	}
+	style := f.style
+	if f.faint {
+		style = th.Faint
+	}
+	if !bars {
+		return style.Render(text)
+	}
+	avg, peak := f.avg, f.peak
+	if !pair || avg < 0 { // one figure known: one solid bar
+		avg, peak = max(avg, peak), -1
+	}
+	return components.UseBar(th, avg, peak, useBarWidth, style) + " " + style.Render(text)
+}
+
+// pct is a fraction as a percent figure, -1 kept.
+func pct(f float64) float64 {
+	if f < 0 || math.IsNaN(f) {
+		return -1
+	}
+	return f * 100
+}
+
+// gib is MB as GiB, -1 kept.
+func gib(mb int64) float64 {
+	if mb < 0 {
+		return -1
+	}
+	return float64(mb) / 1024
+}
+
+// frac is part of whole, -1 when either is unknown.
+func frac(part, whole float64) float64 {
+	if part < 0 || whole <= 0 {
+		return -1
+	}
+	return part / whole
+}
+
+// jobFigures are a finished job's CPU, RAM, GPU and VRAM figures: Slurm
+// keeps the CPU average and the RAM peak, monitoring adds the rest.
+func (v *Usage) jobFigures(ctx *Context, j model.HistoryJob) [4]figures {
+	var cpu, ram, gpu, vram figures
+	th := ctx.Theme
+	host, hasHost := v.host[j.ID.Raw]
+	cpuPeak := -1.0
+	if hasHost && j.AllocCPUs > 0 && host.CoresPeak >= 0 {
+		cpuPeak = host.CoresPeak / float64(j.AllocCPUs)
+	}
+	cpu = figures{
+		avg: j.Eff.CPU, peak: cpuPeak, avgNum: pct(j.Eff.CPU), peakNum: pct(cpuPeak), percent: true,
+		style: th.EffLevel(max(j.Eff.CPU, cpuPeak)), faint: j.GPUs > 0,
+	}
+
+	avgMB, peakMB := int64(-1), j.PeakMemMB
+	if peakMB <= 0 {
+		peakMB = -1
+	}
+	if hasHost {
+		avgMB, peakMB = host.RAMMB, max(peakMB, host.RAMPeakMB)
+	}
+	req := float64(j.AllocMemMB)
+	ram = figures{
+		avg: frac(float64(avgMB), req), peak: frac(float64(peakMB), req), avgNum: gib(avgMB), peakNum: gib(peakMB),
+		ofGiB: max(gib(j.AllocMemMB), 0), peakFirst: true,
+	}
+	ram.style = th.EffLevel(ram.peak)
+	ram.faint = ram.peak > 1 && !insights.RanOutOfMemory(j) // file cache, see insights.MemCountsCache
+
+	g, ok := v.gpuUse[j.ID.Raw]
+	if !ok {
+		g = model.UnknownGPUUse()
+	}
+	gpu = figures{avg: g.Util, peak: g.UtilPeak, avgNum: pct(g.Util), peakNum: pct(g.UtilPeak), percent: true, style: th.EffLevel(g.Util)}
+	size, _ := units.VRAMGiB(insights.HistoryGPUType(j, ctx.Store.Nodes.Data), ctx.Store.VRAMGiB)
+	vram = vramFigures(th, g.MemMB, g.MemPeakMB, size)
+	return [4]figures{cpu, ram, gpu, vram}
+}
+
+// vramFigures are GPU memory average and peak against one GPU's size.
+func vramFigures(th theme.Theme, avgMB, peakMB int64, size float64) figures {
+	f := figures{
+		avg: frac(gib(avgMB), size), peak: frac(gib(peakMB), size), avgNum: gib(avgMB), peakNum: gib(peakMB),
+		ofGiB: size, peakFirst: true, style: th.Info,
+	}
+	if f.peak > 0.9 {
+		f.style = th.Warn
+	}
+	return f
+}
+
+// putFigures adds the cells of the four measures, and returns them without
+// bars for the export.
+func (v *Usage) putFigures(ctx *Context, cells map[string]string, f [4]figures) map[string]string {
+	plain := make(map[string]string, len(measureIDs))
+	for i, id := range measureIDs {
+		cells[id] = f[i].render(ctx, v.pairs[i], v.bars)
+		plain[id] = f[i].render(ctx, v.pairs[i], false)
+	}
+	return plain
+}
+
+// groupRow is one job name on one GPU type: its runs, hours, average use
+// and idle time.
+func (v *Usage) groupRow(ctx *Context, id string, g insights.RunGroup, f [4]figures) components.Row {
+	th := ctx.Theme
+	state := th.Muted.Render(plural(g.Jobs, "run"))
+	if g.Failed > 0 {
+		state += " " + th.Crit.Render(fmt.Sprintf("%d failed", g.Failed))
+	}
+	hours := insights.FormatHours(g.CPUHours) + " CPU"
+	if g.GPUHours > 0 {
+		hours = insights.FormatHours(g.GPUHours) + " GPU"
+	}
+	idle := components.Dash(th)
+	if h := g.IdleHours(); h >= 0 {
+		idle = wasteText(th, h)
+	}
+	name := g.Name
+	if g.GPUType != "" {
+		name += th.Faint.Render(" " + units.GPUDisplayName(g.GPUType, ctx.Config.GPUNames))
+	}
+	cells := map[string]string{
+		"id": th.Muted.Render(fmt.Sprintf("%d×", g.Jobs)), "name": name, "state": state, "exit": "",
+		"elapsed": hours, "gpus": countCell(th, g.Latest.GPUs), "waste": idle,
+		"partition": g.Latest.Partition, "end": shortTime(ctx.Now, g.Latest.End),
+	}
+	plain := v.putFigures(ctx, cells, f)
+	if g.GPUHours == 0 {
+		cells["gpuutil"], cells["vram"] = "", ""
+		plain["gpuutil"], plain["vram"] = "", ""
+	}
+	return components.Row{ID: id, Cells: cells, Plain: plain}
+}
+
+// groupFigures are a group's CPU, RAM, GPU and VRAM figures.
+func groupFigures(ctx *Context, g insights.RunGroup) [4]figures {
+	th := ctx.Theme
+	cpu := figures{avg: g.CPU, peak: -1, avgNum: pct(g.CPU), peakNum: -1, percent: true, style: th.EffLevel(g.CPU), faint: g.GPUHours > 0}
+	req := float64(g.RAMReqMB)
+	ram := figures{avg: -1, peak: frac(float64(g.RAMPeakMB), req), avgNum: -1, peakNum: gib(g.RAMPeakMB), ofGiB: max(gib(g.RAMReqMB), 0), peakFirst: true}
+	ram.style, ram.faint = th.EffLevel(ram.peak), ram.peak > 1 && !g.OOM
+	gpu := figures{avg: g.Util, peak: g.UtilPeak, avgNum: pct(g.Util), peakNum: pct(g.UtilPeak), percent: true, style: th.EffLevel(g.Util)}
+	size, _ := units.VRAMGiB(g.GPUType, ctx.Store.VRAMGiB)
+	return [4]figures{cpu, ram, gpu, vramFigures(th, -1, g.VRAMPeakMB, size)}
+}
+
+// notePairs marks the measures where some row has both figures.
+func (v *Usage) notePairs(f [4]figures) {
+	for i := range f {
+		v.pairs[i] = v.pairs[i] || (f[i].avgNum >= 0 && f[i].peakNum >= 0)
+	}
+}
+
+// legend explains the cells.
+func (v *Usage) legend(ctx *Context, w int) string {
+	th := ctx.Theme
+	s := th.Sym
+	parts := []string{"the header names each figure: avg over the run, peak its highest"}
+	if !v.pairs[0] && !v.pairs[1] {
+		parts = append(parts, "Slurm keeps only the CPU avg and RAM peak")
+	}
+	if v.bars {
+		parts = append(parts, s.Filled+" avg  "+s.Peak+" peak  "+s.Empty+" unused, of what the job held")
+	}
+	parts = append(parts, "grey: not waste")
+	return layout.Truncate(th.Faint.Render("  "+strings.Join(parts, " "+s.Separator+" ")), w, s.Ellipsis)
+}
+
+// typesLine sums GPU time by GPU type with the share that sat idle.
+func (v *Usage) typesLine(ctx *Context, sep string) string {
+	th := ctx.Theme
+	var parts []string
+	for _, t := range v.types {
+		name := units.GPUDisplayName(t.Type, ctx.Config.GPUNames)
+		if name == "" {
+			name = "untyped"
+		}
+		p := name + " " + insights.FormatHours(t.Hours)
+		if t.Measured > 0 {
+			idle := t.Idle / t.Measured
+			p += " " + th.EffLevel(1-idle).Render(fmt.Sprintf("%d%% busy", int(math.Round((1-idle)*100))))
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, sep)
 }
 
 // asJob adapts a finished job for the shared filter language.
@@ -245,8 +556,8 @@ func summariseHistory(jobs []model.HistoryJob) historySummary {
 			s.Failed++
 		}
 		s.GPUHours += j.Eff.GPUHours
-		if j.State == model.StateCompleted && j.Eff.Mem >= 0 {
-			mems = append(mems, j.Eff.Mem)
+		if m, ok := insights.MemUse(j); ok {
+			mems = append(mems, m)
 		}
 	}
 	if len(mems) > 0 {
@@ -278,6 +589,16 @@ func (v *Usage) sorted(jobs []model.HistoryJob) []model.HistoryJob {
 			return j.Eff.Mem
 		case "gpus":
 			return float64(j.GPUs)
+		case "gpuutil":
+			if g, ok := v.gpuUse[j.ID.Raw]; ok {
+				return g.Util
+			}
+			return -1
+		case "vram":
+			if g, ok := v.gpuUse[j.ID.Raw]; ok {
+				return float64(g.MemPeakMB)
+			}
+			return -1
 		case "waste":
 			return wasteHours(j)
 		case "end":
@@ -306,7 +627,7 @@ func (v *Usage) sorted(jobs []model.HistoryJob) []model.HistoryJob {
 	return out
 }
 
-func (v *Usage) row(ctx *Context, j model.HistoryJob) components.Row {
+func (v *Usage) row(ctx *Context, j model.HistoryJob, f [4]figures) components.Row {
 	th := ctx.Theme
 	short := ctx.Mode <= layout.Normal
 	exit := th.Faint.Render("0")
@@ -325,19 +646,23 @@ func (v *Usage) row(ctx *Context, j model.HistoryJob) components.Row {
 	if j.State == model.StateFailed && j.ExitCode != 0 && !ctx.Config.Detailed() {
 		state += th.Faint.Render(" " + strconv.Itoa(j.ExitCode)) // the exit code, where it says the most
 	}
-	return components.Row{ID: j.ID.Raw, Cells: map[string]string{
+	cells := map[string]string{
 		"id":        j.ID.Raw,
 		"name":      j.Name,
 		"state":     state,
 		"exit":      exit,
 		"elapsed":   elapsed,
-		"cpu":       effCell(ctx, j.Eff.CPU),
-		"mem":       effCell(ctx, j.Eff.Mem),
 		"gpus":      countCell(th, j.GPUs),
 		"waste":     wasteCell(th, j),
 		"partition": j.Partition,
 		"end":       shortTime(ctx.Now, j.End),
-	}}
+	}
+	plain := v.putFigures(ctx, cells, f)
+	plain["state"] = th.StateLabel(j.State, "", false) // the full name at any width
+	if j.State == model.StateFailed && j.ExitCode != 0 && !ctx.Config.Detailed() {
+		plain["state"] += " " + strconv.Itoa(j.ExitCode)
+	}
+	return components.Row{ID: j.ID.Raw, Cells: cells, Plain: plain}
 }
 
 // wasteHours is the idle CPU- plus GPU-hours of a completed job, -1 when
@@ -350,9 +675,11 @@ func wasteHours(j model.HistoryJob) float64 {
 	return cpu + gpu
 }
 
-// wasteCell shows how much of what a completed job held sat idle.
-func wasteCell(th theme.Theme, j model.HistoryJob) string {
-	h := wasteHours(j)
+// wasteCell shows how much of what a job held sat idle.
+func wasteCell(th theme.Theme, j model.HistoryJob) string { return wasteText(th, wasteHours(j)) }
+
+// wasteText is idle hours, -1 for unknown.
+func wasteText(th theme.Theme, h float64) string {
 	switch {
 	case h < 0:
 		return components.Dash(th)
@@ -364,14 +691,6 @@ func wasteCell(th theme.Theme, j model.HistoryJob) string {
 		return th.Warn.Render(fmt.Sprintf("%.0fh", h))
 	}
 	return th.Warn.Render(fmt.Sprintf("%.0fh", math.Min(h, 9999)))
-}
-
-func effCell(ctx *Context, f float64) string {
-	th := ctx.Theme
-	if f < 0 || math.IsNaN(f) {
-		return components.Dash(th)
-	}
-	return th.EffLevel(f).Render(fmt.Sprintf("%d%%", int(math.Round(f*100))))
 }
 
 // Update implements View.
@@ -409,12 +728,20 @@ func (v *Usage) Update(ctx *Context, msg tea.Msg) tea.Cmd {
 			switch {
 			case v.detail != "":
 				v.detail = ""
+			case v.group != nil:
+				v.group = nil
+				v.Refresh(ctx)
 			case !v.filter.Empty():
 				v.filter = Filter{}
 				v.Refresh(ctx)
 			}
 		case navigate(&v.table, k, msg):
 			v.followDetail()
+		case key.Matches(msg, k.Group):
+			v.grouped, v.detail, v.group = !v.grouped, "", nil
+			v.Refresh(ctx)
+		case key.Matches(msg, k.Open) && v.grouped:
+			v.openGroup(ctx)
 		case key.Matches(msg, k.Open):
 			if ok {
 				if v.detail == j.ID.Raw {
@@ -492,6 +819,10 @@ func (v *Usage) click(ctx *Context, msg tea.MouseClickMsg) tea.Cmd {
 	}
 	for _, r := range v.table.Rows {
 		if ctx.InZone(v.table.RowZone(r.ID), msg) {
+			if _, isGroup := v.groups[r.ID]; isGroup && v.table.CursorID() == r.ID {
+				v.openGroup(ctx) // a second click on a group lists its runs, as enter does
+				return nil
+			}
 			if v.table.CursorID() == r.ID || v.detail != "" {
 				v.detail = r.ID
 			}
@@ -500,6 +831,29 @@ func (v *Usage) click(ctx *Context, msg tea.MouseClickMsg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// openGroup lists the runs of the group under the cursor (same base name
+// and GPU type) and leaves the grouped view; the filter stays as it is.
+func (v *Usage) openGroup(ctx *Context) {
+	g, ok := v.groups[v.table.CursorID()]
+	if !ok {
+		return
+	}
+	v.group, v.grouped = &g, false
+	v.Refresh(ctx)
+}
+
+// inGroup reports whether j is one of the runs of the open group.
+func (v *Usage) inGroup(j model.HistoryJob, nodes []model.Node) bool {
+	if v.group == nil {
+		return true
+	}
+	typ := ""
+	if j.GPUs > 0 {
+		typ = insights.HistoryGPUType(j, nodes)
+	}
+	return insights.BaseName(j.Name) == v.group.Name && typ == v.group.GPUType
 }
 
 func (v *Usage) cycleSort(reverse bool) {
@@ -539,7 +893,10 @@ func (v *Usage) Hints(ctx *Context) []key.Binding {
 	if v.input != nil {
 		return []key.Binding{bind("enter", "apply"), bind("esc", "clear")}
 	}
-	hints := []key.Binding{k.Open, k.RangePrev, k.RangeNext, k.Filter}
+	hints := []key.Binding{k.Open, k.RangePrev, k.RangeNext, bind("g", "group by name")}
+	if v.grouped {
+		hints = []key.Binding{bind("enter", "list runs"), k.RangePrev, k.RangeNext, bind("g", "one row per job")}
+	}
 	if v.detail != "" {
 		hints = []key.Binding{bind("esc", "close"), k.Stdout, k.Stderr, k.Rerun, bind("y", "copy #SBATCH")}
 	}
@@ -555,12 +912,16 @@ func (v *Usage) Render(ctx *Context, w, h int) string {
 		h--
 	}
 	// The summary sits above the table; the card replaces it. The clean
-	// layout has three lines (jobs, idle, limits), the detailed one five.
+	// layout has three lines (jobs, idle, limits), the detailed one five;
+	// GPU types add one after the limits.
 	var panel []string
 	if v.detail == "" {
 		most := 3
 		if ctx.Config.Detailed() {
 			most = 5
+		}
+		if len(v.types) > 0 {
+			most++ // the GPU types line
 		}
 		panel = v.summaryLines(ctx, w, min(most, max(0, (h-6)/3)))
 	}
@@ -575,7 +936,12 @@ func (v *Usage) Render(ctx *Context, w, h int) string {
 	}
 	var body string
 	if v.detail == "" {
-		body = v.tablePanel(ctx, w, h)
+		legend := ""
+		if h > 10 && len(v.table.Rows) > 0 {
+			legend = "\n" + v.legend(ctx, w)
+			h--
+		}
+		body = v.tablePanel(ctx, w, h) + legend
 	} else {
 		body = detailLayout(w, h, func(w, h int) string { return v.tablePanel(ctx, w, h) }, func(w, h int) string { return v.card(ctx, w, h) })
 	}
@@ -621,7 +987,7 @@ func (v *Usage) summaryLines(ctx *Context, w, n int) []string {
 	wst := s.Waste
 	var idle []string
 	if wst.CPUJobs > 0 {
-		idle = append(idle, fmt.Sprintf("CPU %s of %s (%s)", insights.FormatHours(wst.IdleCPUHours), insights.FormatHours(wst.CPUHeld), insights.Percent(wst.IdleCPUHours, wst.CPUHeld)))
+		idle = append(idle, fmt.Sprintf("CPU jobs %s of %s (%s)", insights.FormatHours(wst.IdleCPUHours), insights.FormatHours(wst.CPUHeld), insights.Percent(wst.IdleCPUHours, wst.CPUHeld)))
 	}
 	if wst.MemJobs > 0 {
 		idle = append(idle, fmt.Sprintf("memory ~%.0f GB-h unused", wst.IdleMemGBh))
@@ -633,12 +999,14 @@ func (v *Usage) summaryLines(ctx *Context, w, n int) []string {
 		idle = append(idle, "GPU use is not recorded here")
 	}
 	if len(idle) == 0 {
-		lines = append(lines, label("Idle", th.Muted.Render("no completed jobs to compare")))
+		lines = append(lines, label("Idle", th.Muted.Render("no job ran long enough to judge")))
 	} else {
 		lines = append(lines, label("Idle", strings.Join(idle, sep)))
 	}
-
 	lines = append(lines, label("Limits", v.limitsText(ctx, sep, w-9)))
+	if len(v.types) > 0 {
+		lines = append(lines, label("GPUs", v.typesLine(ctx, sep)))
+	}
 	lines = append(lines, label("Priority", v.priorityText(ctx, sep)))
 	if len(s.Worst) > 0 {
 		var w3 []string
@@ -725,6 +1093,16 @@ func (v *Usage) statusLine(ctx *Context, w int, panel bool) string {
 				parts = append(parts, "median mem "+th.EffLevel(s.MedianMem).Render(fmt.Sprintf("%d%%", int(math.Round(s.MedianMem*100)))))
 			}
 		}
+		if v.grouped {
+			parts = append(parts, th.Info.Render(plural(len(v.groups), "job name")+", most idle first"))
+		}
+		if g := v.group; g != nil {
+			name := g.Name
+			if g.GPUType != "" {
+				name += " (" + units.GPUDisplayName(g.GPUType, ctx.Config.GPUNames) + ")"
+			}
+			parts = append(parts, th.Info.Render("runs of "+name+", esc for all"))
+		}
 		if !v.filter.Empty() {
 			parts = append(parts, th.Info.Render("filter: "+v.filter.Raw))
 		}
@@ -736,7 +1114,31 @@ func (v *Usage) statusLine(ctx *Context, w int, panel bool) string {
 }
 
 func (v *Usage) tablePanel(ctx *Context, w, h int) string {
+	if bars := w >= barsFrom; bars != v.bars {
+		v.bars = bars
+		v.redrawFigures(ctx)
+	}
 	return v.table.Render(ctx.Theme, ctx.Zones, w, h)
+}
+
+// redrawFigures redraws the measure cells, with or without bars, from the
+// figures of the last Refresh. Cells left blank stay blank.
+func (v *Usage) redrawFigures(ctx *Context) {
+	rows := slices.Clone(v.table.Rows)
+	for i, r := range rows {
+		f, ok := v.figs[r.ID]
+		if !ok {
+			continue
+		}
+		cells := maps.Clone(r.Cells)
+		for k, id := range measureIDs {
+			if r.Plain[id] != "" {
+				cells[id] = f[k].render(ctx, v.pairs[k], v.bars)
+			}
+		}
+		rows[i].Cells = cells
+	}
+	v.table.SetRows(rows)
 }
 
 // card is the efficiency card of the open job (like seff), with the

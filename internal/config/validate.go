@@ -2,6 +2,9 @@ package config
 
 import (
 	"fmt"
+	"math"
+	"net"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -42,6 +45,122 @@ func (v *validator) validate(c *Config) {
 	v.gpuNames(c.GPUNames)
 	c.Storage = v.storage(c.Storage)
 	v.profiles(c.Profiles)
+	v.utilisation(&c.Utilisation, def.Utilisation)
+}
+
+var (
+	metricName = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]{0,199}$`)
+	labelName  = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,99}$`)
+
+	matcher = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,99}(=|!=|=~|!~)"[^"\\{}\n]{0,200}"$`)
+
+	promWords = []string{
+		"and", "or", "unless", "by", "without", "on", "ignoring", "group_left", "group_right",
+		"bool", "offset", "inf", "nan", "atan2", "sum", "min", "max", "avg", "count", "group",
+		"stddev", "stdvar", "topk", "bottomk", "quantile", "count_values",
+	}
+)
+
+func okMetric(s string) bool {
+	return metricName.MatchString(s) && !slices.Contains(promWords, strings.ToLower(s))
+}
+
+func okLabel(s string) bool {
+	return labelName.MatchString(s) && !strings.HasPrefix(s, "__")
+}
+
+func loopback(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return strings.EqualFold(host, "localhost")
+}
+
+// utilisation checks [utilisation]; a bad value falls back to its default.
+func (v *validator) utilisation(u *Utilisation, def Utilisation) {
+	if u.PrometheusURL != "" {
+		p, err := url.Parse(u.PrometheusURL)
+		switch {
+		case err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "":
+			v.add(Error, "utilisation.prometheus_url", "must be an http or https URL; GPU use comes from Slurm accounting only")
+			u.PrometheusURL = ""
+		case p.User != nil:
+			v.add(Error, "utilisation.prometheus_url", "must not hold a user name or password; GPU use comes from Slurm accounting only")
+			u.PrometheusURL = ""
+		case p.RawQuery != "" || p.ForceQuery || p.Fragment != "" || strings.Contains(u.PrometheusURL, "#"):
+			v.add(Error, "utilisation.prometheus_url", "must not hold a query or fragment; GPU use comes from Slurm accounting only")
+			u.PrometheusURL = ""
+		default:
+			u.PrometheusURL = strings.TrimRight(u.PrometheusURL, "/")
+			if p.Scheme == "http" && !loopback(p.Hostname()) {
+				v.add(Warning, "utilisation.prometheus_url", "uses plain http, so your job IDs cross the network unencrypted; prefer https")
+			}
+		}
+	}
+	if u.CAFile != "" {
+		p, missing := ExpandPath(u.CAFile, v.getenv)
+		if len(missing) > 0 || !filepath.IsAbs(p) {
+			v.add(Error, "utilisation.ca_file", "%q must be an absolute path; it is ignored", u.CAFile)
+			p = ""
+		}
+		u.CAFile = p
+	}
+	if !okMetric(u.MemMetric) {
+		v.add(Error, "utilisation.mem_metric", "is not a Prometheus metric name; using %q", def.MemMetric)
+		u.MemMetric = def.MemMetric
+	}
+	if !okMetric(u.UtilMetric) {
+		v.add(Error, "utilisation.util_metric", "is not a Prometheus metric name; using %q", def.UtilMetric)
+		u.UtilMetric = def.UtilMetric
+	}
+	if u.CPUMetric != "" && !okMetric(u.CPUMetric) {
+		v.add(Error, "utilisation.cpu_metric", "is not a Prometheus metric name; using %q", def.CPUMetric)
+		u.CPUMetric = def.CPUMetric
+	}
+	if u.RAMMetric != "" && !okMetric(u.RAMMetric) {
+		v.add(Error, "utilisation.ram_metric", "is not a Prometheus metric name; using %q", def.RAMMetric)
+		u.RAMMetric = def.RAMMetric
+	}
+	if u.Match != "" && !matcher.MatchString(u.Match) {
+		v.add(Error, "utilisation.match", "must look like label=\"value\" (also !=, =~, !~); it is ignored")
+		u.Match = ""
+	}
+	for _, l := range []struct {
+		key      string
+		val, def *string
+	}{{"job_label", &u.JobLabel, &def.JobLabel}, {"host_label", &u.HostLabel, &def.HostLabel}, {"gpu_label", &u.GPULabel, &def.GPULabel}} {
+		if !okLabel(*l.val) {
+			v.add(Error, "utilisation."+l.key, "is not a Prometheus label name; using %q", *l.def)
+			*l.val = *l.def
+		}
+	}
+	for _, e := range []struct {
+		key      string
+		val, def *string
+		allowed  []string
+	}{
+		{"util_kind", &u.UtilKind, &def.UtilKind, []string{"rate", "percent", "fraction"}},
+		{"mem_unit", &u.MemUnit, &def.MemUnit, []string{"bytes", "mib"}},
+		{"cpu_unit", &u.CPUUnit, &def.CPUUnit, []string{"auto", "seconds", "nanoseconds"}},
+	} {
+		if !slices.Contains(e.allowed, *e.val) {
+			v.add(Error, "utilisation."+e.key, "must be one of %s; using %q", strings.Join(e.allowed, ", "), *e.def)
+			*e.val = *e.def
+		}
+	}
+	if u.RetentionDays < 1 || u.RetentionDays > 400 {
+		v.add(Error, "utilisation.retention_days", "must be from 1 to 400; using %d", def.RetentionDays)
+		u.RetentionDays = def.RetentionDays
+	}
+	if u.VRAMGiB == nil {
+		u.VRAMGiB = map[string]float64{}
+	}
+	for k, gib := range u.VRAMGiB {
+		if math.IsNaN(gib) || gib <= 0 || gib > 4096 {
+			v.add(Error, "utilisation.vram_gib."+k, "must be above 0 and at most 4096 GiB; the built-in size is used")
+			delete(u.VRAMGiB, k)
+		}
+	}
 }
 
 // storage validates [[storage]] entries. An invalid entry is dropped as a

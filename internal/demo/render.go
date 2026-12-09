@@ -328,6 +328,12 @@ func (s *Sim) squeue(now time.Time, args []string) (string, error) {
 				}
 			}
 			fmt.Fprintf(&b, "%-48s%-24s%-256s%-64s\n", r.raw, est, nodes, r.reason)
+		case strings.HasPrefix(after(args, "-O"), "JobID:48,ArrayJobID"):
+			arr, task := "N/A", "N/A"
+			if r.task != "" {
+				arr, task = strconv.Itoa(r.job.ID), r.task
+			}
+			fmt.Fprintf(&b, "%-48s%-48s%-48s\n", strconv.Itoa(r.jobID), arr, task)
 		case strings.HasPrefix(after(args, "-O"), "JobID:48,Partition"):
 			fmt.Fprintf(&b, "%-48s%-64s%-24d\n", strconv.Itoa(r.job.ID), r.job.Partition, r.priority)
 		default:
@@ -390,7 +396,7 @@ func (s *Sim) scontrol(now time.Time, args []string) (string, error) {
 			if s.sc.PrivateData != "" {
 				priv = s.sc.PrivateData
 			}
-			return fmt.Sprintf("Configuration data as of %s\nAccountingStorageType   = %s\nAccountingStoreFlags    = %s\nClusterName             = %s\nJobAcctGatherType       = %s\nPriorityType            = %s\nPrivateData             = %s\nSLURM_VERSION           = %s\n",
+			return fmt.Sprintf("Configuration data as of %s\nAccountingStorageTRES   = cpu,mem,energy,node,billing,fs/disk,vmem,pages,gres/gpu,gres/gpumem,gres/gpuutil\nAccountingStorageType   = %s\nAccountingStoreFlags    = %s\nClusterName             = %s\nJobAcctGatherType       = %s\nPriorityType            = %s\nPrivateData             = %s\nSLURM_VERSION           = %s\n",
 				ts(now), s.storageType(), s.storeFlags(), s.sc.Cluster, s.gatherType(), s.priorityType(), priv, s.sc.Version), nil
 		case "assoc_mgr":
 			return s.assocMgr(now)

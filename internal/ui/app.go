@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -86,7 +87,9 @@ type Options struct {
 	Hook func(e notify.Event) error
 	// DuRunner runs the disk-usage analyser (10 min limit); HasIonice
 	// says whether ionice exists.
-	DuRunner  execx.Runner
+	DuRunner execx.Runner
+	// ShellEnv is the environment of the interactive srun shell (nil: inherited).
+	ShellEnv  []string
 	HasIonice bool
 	// ConfigPath is the config file /config edits; ConfigLayers are all
 	// the files read (site first) when it is reloaded.
@@ -255,7 +258,7 @@ func (a *App) applyConfig(cfg config.Config) {
 // syncOptionalTabs adds or removes the optional tabs after a settings change.
 func (a *App) syncOptionalTabs() {
 	want := views.All(a.ctx)
-	if len(want) == len(a.views) {
+	if slices.EqualFunc(want, a.views, func(w, v views.View) bool { return w.Name() == v.Name() }) {
 		return
 	}
 	cur := a.views[a.tab].Name()
@@ -496,7 +499,7 @@ func (a *App) applyUpdate(u state.Update) tea.Cmd {
 	}
 	a.syncVisible()
 	cmd := a.onTransitions(transitions)
-	if u.Source == "myjobs" || u.Source == "mystats" {
+	if u.Source == "myjobs" || u.Source == "mystats" || u.Source == "gpuuse" {
 		cmd = tea.Batch(cmd, a.warnNotices())
 	}
 	return cmd
@@ -673,7 +676,10 @@ func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	for i, t := range a.keys.Tabs {
 		if key.Matches(msg, t) {
-			a.switchTab(i)
+			// Keys follow model.AllTabs, so a tab turned off leaves its key unused.
+			if name := model.AllTabs()[i].Name; a.viewByName(name) != nil {
+				a.switchTab(a.tabIndex(name))
+			}
 			return nil
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nbharathik/slurm-dashboard/internal/model"
 )
@@ -27,7 +28,7 @@ type Summary struct {
 	ByGPUType   []TypeHours
 
 	Waste Waste
-	// Worst are the completed jobs that wasted the most, biggest first.
+	// Worst are the judged jobs that wasted the most, biggest first.
 	Worst []JobWaste
 }
 
@@ -61,7 +62,9 @@ type TypeHours struct {
 	Hours float64
 }
 
-// Waste is what completed jobs asked for and did not use, over jobs with known usage.
+// Waste is what judged jobs (see Judged) asked for and did not use, over
+// jobs with known usage. CPU counts jobs without GPUs; memory counts
+// completed jobs.
 type Waste struct {
 	CPUJobs      int
 	CPUHeld      float64 // CPU-hours held by those jobs
@@ -132,7 +135,7 @@ func Summarise(jobs []model.HistoryJob, days int, uid string) Summary {
 			byType[j.GPUType] += gpuH
 		}
 
-		if j.State == model.StateCompleted {
+		if Judged(j) {
 			s.addWaste(j)
 		}
 	}
@@ -175,13 +178,59 @@ func Summarise(jobs []model.HistoryJob, days int, uid string) Summary {
 	return s
 }
 
-// JobIdle returns a completed job's idle CPU- and GPU-hours, and whether either is known.
+// MinJudged is how long a job that did not complete must have run before
+// its use says anything.
+const MinJudged = 30 * time.Minute
+
+// Judged reports whether a finished job's use is worth judging: a completed
+// job, or one cancelled, timed out or failed after MinJudged. Node and boot
+// failures are not the user's doing.
+func Judged(j model.HistoryJob) bool {
+	switch {
+	case j.Elapsed <= 0, j.State.IsActive(), j.State == model.StatePending,
+		j.State == model.StateNodeFail, j.State == model.StateBootFail:
+		return false
+	case j.State == model.StateCompleted:
+		return true
+	}
+	return j.Elapsed >= MinJudged
+}
+
+// MemCountsCache reports a job whose measured peak is above its request
+// although it did not run out of memory: cgroup accounting counted file
+// cache, which the kernel reclaims instead of killing the job.
+func MemCountsCache(j model.HistoryJob) bool {
+	return j.Eff.Mem > 1 && !RanOutOfMemory(j)
+}
+
+// RanOutOfMemory reports an OOM state, or a SIGKILL with the peak at the limit.
+func RanOutOfMemory(j model.HistoryJob) bool {
+	return j.State == model.StateOOM || (signalOf(j.ExitCode, j.Signal) == 9 && nearMemLimit(j))
+}
+
+// MemUse is a completed job's memory use against its request, capped at 1:
+// a peak above the request is file cache, so it used at least all of it.
+func MemUse(j model.HistoryJob) (float64, bool) {
+	if j.State != model.StateCompleted || j.Eff.Mem < 0 {
+		return 0, false
+	}
+	return min(j.Eff.Mem, 1), true
+}
+
+// CPUJudged reports whether a judged job's CPU efficiency means something:
+// a run cut short may lack its steps' CPU time, so near zero is unknown.
+func CPUJudged(j model.HistoryJob) bool {
+	return Judged(j) && j.Eff.CPU >= 0 && (j.State == model.StateCompleted || j.Eff.CPU >= 0.02)
+}
+
+// JobIdle returns a judged job's idle CPU- and GPU-hours, and whether either
+// is known. A GPU job is judged by its GPUs only: few busy CPUs is normal there.
 func JobIdle(j model.HistoryJob) (cpu, gpu float64, ok bool) {
-	if j.State != model.StateCompleted {
+	if !Judged(j) {
 		return 0, 0, false
 	}
 	hours := j.Elapsed.Hours()
-	if j.Eff.CPU >= 0 {
+	if j.GPUs == 0 && CPUJudged(j) {
 		cpu, ok = float64(j.AllocCPUs)*hours*(1-min(j.Eff.CPU, 1)), true
 	}
 	if j.GPUs > 0 && j.Eff.GPUUtil >= 0 {
@@ -195,12 +244,13 @@ func (s *Summary) addWaste(j model.HistoryJob) {
 	hours := j.Elapsed.Hours()
 	jw := JobWaste{Job: j}
 	jw.IdleCPUHours, jw.IdleGPUHours, _ = JobIdle(j)
-	if j.Eff.CPU >= 0 {
+	if j.GPUs == 0 && CPUJudged(j) {
 		s.Waste.CPUJobs++
 		s.Waste.CPUHeld += float64(j.AllocCPUs) * hours
 		s.Waste.IdleCPUHours += jw.IdleCPUHours
 	}
-	if j.Eff.Mem >= 0 && j.AllocMemMB > 0 {
+	// A cut-short job never reached its memory peak.
+	if j.State == model.StateCompleted && j.Eff.Mem >= 0 && j.AllocMemMB > 0 {
 		s.Waste.MemJobs++
 		s.Waste.IdleMemGBh += float64(max(j.AllocMemMB-j.PeakMemMB, 0)) / 1024 * hours
 	}

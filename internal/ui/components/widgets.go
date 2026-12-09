@@ -28,6 +28,27 @@ func Gauge(th theme.Theme, frac float64, width int) string {
 	return th.Level(frac).Render(strings.Repeat(th.Sym.Filled, n)) + th.Faint.Render(strings.Repeat(th.Sym.Empty, width-n))
 }
 
+// UseBar draws how much of something is used: solid up to now (or the
+// average), shaded up to peak, light after; values 0..1, peak -1 when
+// unknown. An unknown now draws an empty bar.
+func UseBar(th theme.Theme, now, peak float64, width int, style lipgloss.Style) string {
+	if width <= 0 {
+		return ""
+	}
+	if math.IsNaN(now) || now < 0 {
+		return th.Faint.Render(strings.Repeat(th.Sym.Empty, width))
+	}
+	now = math.Min(now, 1)
+	peak = math.Max(math.Min(peak, 1), now)
+	a := int(math.Round(now * float64(width)))
+	if now > 0 && a == 0 {
+		a = 1
+	}
+	b := max(int(math.Round(peak*float64(width))), a)
+	return style.Render(strings.Repeat(th.Sym.Filled, a)) + style.Faint(true).Render(strings.Repeat(th.Sym.Peak, b-a)) +
+		th.Faint.Render(strings.Repeat(th.Sym.Empty, width-b))
+}
+
 // QuotaGauge renders a storage bar filled to pct percent and coloured by
 // the [alerts] thresholds, so bar colours and alerts agree.
 func QuotaGauge(th theme.Theme, pct, warn, crit, width int) string {

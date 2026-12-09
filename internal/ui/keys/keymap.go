@@ -106,7 +106,7 @@ func shown(keys, desc string) key.Binding {
 
 // tabBindings binds 1..6 to the tabs, then 7 on to the optional tabs.
 func tabBindings() []key.Binding {
-	all := append(model.Tabs[:len(model.Tabs):len(model.Tabs)], model.OptionalTabs...)
+	all := model.AllTabs()
 	out := make([]key.Binding, len(all))
 	for i, t := range all {
 		n := strconv.Itoa(i + 1)
@@ -131,7 +131,7 @@ func (m *Map) Groups() []Group {
 		{"Queue", []key.Binding{m.Estimate, m.ScopeCycle, m.Group, m.Open}},
 		{"Overview", []key.Binding{m.Open, m.Dismiss}},
 		{"Nodes", []key.Binding{m.GPUOnly, m.Group, m.Open}},
-		{"Usage", []key.Binding{m.RangePrev, m.RangeNext, m.Open, m.Stdout, m.Stderr, m.Rerun}},
+		{"Usage", []key.Binding{m.RangePrev, m.RangeNext, m.Open, shown("g", "group runs by name"), m.Stdout, m.Stderr, m.Rerun}},
 		{"Storage", []key.Binding{m.Open, m.Analyse}},
 		{"Log viewer", []key.Binding{m.Follow, m.Wrap, m.Search, m.NextMatch, m.PrevMatch, m.SwitchStream, m.NextHighlight, m.PrevHighlight, m.Pager, m.Back}},
 	}

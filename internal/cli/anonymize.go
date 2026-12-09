@@ -14,12 +14,13 @@ import (
 // anonymizer consistently replaces user names, accounts, job names, the
 // cluster name and the home directory in recorded fixtures.
 type anonymizer struct {
-	home     string
-	users    []string
-	accounts []string
-	jobs     []string
-	cluster  string
-	reserved map[string]bool
+	home      string
+	users     []string
+	accounts  []string
+	jobs      []string
+	cluster   string
+	slurmName string // Slurm's ClusterName, when cluster is a configured display name
+	reserved  map[string]bool
 }
 
 // mappingFile is written next to the fixtures and must never be committed
@@ -99,6 +100,9 @@ func (an *anonymizer) pairs() ([][2]string, mappingFile) {
 	}
 	if an.cluster != "" && an.usable(an.cluster) {
 		add(m.Cluster, an.cluster, "cluster1")
+	}
+	if an.slurmName != "" && an.slurmName != an.cluster && an.usable(an.slurmName) {
+		add(m.Cluster, an.slurmName, "cluster1")
 	}
 	for i, u := range an.users {
 		if an.usable(u) {

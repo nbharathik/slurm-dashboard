@@ -655,6 +655,7 @@
       "PeakMemMB": 0,
       "GPUs": 1,
       "GPUType": "",
+      "RawID": "25",
       "Nodes": 1,
       "NodeList": [
         "node01"

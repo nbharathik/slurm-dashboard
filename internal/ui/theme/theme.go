@@ -68,6 +68,7 @@ var palettes = map[string]Palette{
 type Symbols struct {
 	ASCII     bool
 	Filled    string // gauge fill
+	Peak      string // between now (or average) and peak on a use bar
 	Empty     string // gauge background
 	GPUMine   string
 	GPUOther  string
@@ -97,12 +98,12 @@ type Symbols struct {
 // UnicodeSymbols and ASCIISymbols are the two symbol sets.
 var (
 	UnicodeSymbols = Symbols{
-		Filled: "█", Empty: "░", GPUMine: "■", GPUOther: "■", GPUFree: "□", GPUDown: "░", Cursor: "▶", Expanded: "▾",
+		Filled: "█", Peak: "▒", Empty: "░", GPUMine: "■", GPUOther: "■", GPUFree: "□", GPUDown: "░", Cursor: "▶", Expanded: "▾",
 		Collapsed: "▸", Check: "✓", Cross: "✗", Warn: "!", Dot: "·", Arrow: "→", Ellipsis: "…", Separator: "·",
 		TabPrev: "‹", TabNext: "›", Idle: "☾", Refresh: "↻", Paused: "‖", Spark: "▁▂▃▄▅▆▇█", Rule: "─", RuleOn: "━", Bar: "│",
 	}
 	ASCIISymbols = Symbols{
-		ASCII: true, Filled: "#", Empty: ".", GPUMine: "Y", GPUOther: "o", GPUFree: ".", GPUDown: "x", Cursor: ">", Expanded: "v",
+		ASCII: true, Filled: "#", Peak: "+", Empty: ".", GPUMine: "Y", GPUOther: "o", GPUFree: ".", GPUDown: "x", Cursor: ">", Expanded: "v",
 		Collapsed: ">", Check: "+", Cross: "x", Warn: "!", Dot: "-", Arrow: "->", Ellipsis: "~", Separator: "|",
 		TabPrev: "<", TabNext: ">", Idle: "z", Refresh: "@", Paused: "||", Spark: "_.-=+*#@", Rule: "-", RuleOn: "=", Bar: "|",
 	}

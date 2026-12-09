@@ -47,7 +47,17 @@ type ClusterInfo struct {
 }
 
 // siteSettings are the config lines that say what the cluster can do.
-var siteSettings = []string{"AccountingStorageType", "AccountingStoreFlags", "PriorityType", "PriorityFlags", "JobAcctGatherType"}
+var siteSettings = []string{"AccountingStorageType", "AccountingStoreFlags", "PriorityType", "PriorityFlags", "JobAcctGatherType", "AccountingStorageTRES"}
+
+// SiteSettings lists the config lines ClusterConfig keeps.
+func SiteSettings() []string { return slices.Clone(siteSettings) }
+
+// GPUAccounting reports that Slurm records GPU utilisation per job
+// (AccountingStorageTRES lists gres/gpuutil), so sstat and sacct have it.
+func (c ClusterInfo) GPUAccounting() bool {
+	return !c.AccountingOff() && !c.NoUsageGather() &&
+		strings.Contains(strings.ToLower(c.Settings["AccountingStorageTRES"]), "gres/gpuutil")
+}
 
 // HidesJobs reports whether other users' jobs are hidden.
 func (c ClusterInfo) HidesJobs() bool { return slices.Contains(c.PrivateData, "jobs") }

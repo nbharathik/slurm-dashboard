@@ -3,6 +3,7 @@ package state
 import (
 	"slices"
 
+	"github.com/nbharathik/slurm-dashboard/internal/insights"
 	"github.com/nbharathik/slurm-dashboard/internal/model"
 )
 
@@ -76,6 +77,25 @@ func PartitionAccess(p model.Partition, id Identity) (access Access, why string)
 		return AccessUnknown, unknown
 	}
 	return AccessAllowed, ""
+}
+
+// FitGPUTypes are the whole-GPU types on nodes of partitions the user may
+// use, the only ones a smaller GPU is suggested from.
+func (s *Store) FitGPUTypes() []string {
+	id := s.Identity()
+	var nodes []model.Node
+	for _, n := range s.Nodes.Data {
+		if slices.ContainsFunc(s.Partitions.Data, func(p model.Partition) bool {
+			if !slices.Contains(n.Partitions, p.Name) {
+				return false
+			}
+			a, _ := PartitionAccess(p, id)
+			return a == AccessAllowed
+		}) {
+			nodes = append(nodes, n)
+		}
+	}
+	return insights.ClusterGPUTypes(nodes)
 }
 
 // ApplyAccess sets the access of every summary for the user.

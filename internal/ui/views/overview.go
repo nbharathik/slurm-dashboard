@@ -91,7 +91,7 @@ func (v *Overview) Refresh(ctx *Context) {
 		}
 	}
 
-	v.myJobs = state.JoinJobs(st.MyJobs.Data, st.Cluster.Data.Jobs, st.QueueRank.Data)
+	v.myJobs = state.JoinJobsOwn(st.MyJobs.Data, st.Cluster.Data.Jobs, st.QueueRank.Data, st.ArrayOwn.Data)
 	var cols []layout.Column
 	for _, c := range jobColumns {
 		if slices.Contains(overviewJobColumns, c.ID) {

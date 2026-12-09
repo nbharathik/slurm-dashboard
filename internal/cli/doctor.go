@@ -19,6 +19,7 @@ import (
 	"github.com/nbharathik/slurm-dashboard/internal/execx"
 	"github.com/nbharathik/slurm-dashboard/internal/meta"
 	"github.com/nbharathik/slurm-dashboard/internal/slurm"
+	"github.com/nbharathik/slurm-dashboard/internal/slurm/parse"
 	"github.com/nbharathik/slurm-dashboard/internal/update"
 )
 
@@ -175,6 +176,10 @@ func (a *app) doctor(ctx context.Context) (checks []check, slurmMissing bool) {
 		return checks, true
 	}
 
+	if err := a.checkProfile(a.loadConfig()); err != nil {
+		add("profile", checkFail, err.Error(), "")
+		return checks, false
+	}
 	r, err := a.newRunner()
 	if err != nil {
 		add("runner", checkFail, err.Error(), "")
@@ -206,10 +211,7 @@ func (a *app) doctor(ctx context.Context) (checks []check, slurmMissing bool) {
 		add("slurm version", checkOK, caps.Version, "")
 	}
 	cfg := a.loadConfig()
-	override := cfg.ClusterName
-	if p, ok := cfg.Profiles[a.profile]; ok && p.ClusterName != "" {
-		override = p.ClusterName
-	}
+	override := a.clusterOverride(cfg)
 	info, err := slurm.ClusterInfo(ctx, r, "", a.clock())
 	a.doctorCluster = info.Name
 	add(clusterCheck(info.Name, err, override))
@@ -225,6 +227,7 @@ func (a *app) doctor(ctx context.Context) (checks []check, slurmMissing bool) {
 			}
 		}
 	}
+	add(gpuUseCheck(cfg.Utilisation, info))
 
 	cmds := slurm.Commands{Caps: caps, User: user}
 	start := time.Now()
@@ -257,6 +260,23 @@ func (a *app) doctor(ctx context.Context) (checks []check, slurmMissing bool) {
 	a.doctorStorage(ctx, add, cfg, user)
 	a.doctorLocal(add)
 	return checks, false
+}
+
+// gpuUseCheck says where GPU use comes from. The monitoring host is left
+// out, so the line is safe in a pasted report.
+func gpuUseCheck(u config.Utilisation, info parse.ClusterInfo) (name, status, detail, hint string) {
+	switch {
+	case u.PrometheusURL != "":
+		if u.CAFile != "" {
+			if _, err := os.Stat(u.CAFile); err != nil {
+				return "GPU use", checkWarn, "monitoring is set, but ca_file cannot be read", "Check [utilisation] ca_file; until then sdash shows no monitored GPU use."
+			}
+		}
+		return "GPU use", checkOK, "from monitoring ([utilisation] prometheus_url)", ""
+	case info.GPUAccounting():
+		return "GPU use", checkOK, "from Slurm accounting (gres/gpuutil)", ""
+	}
+	return "GPU use", checkInfo, "not recorded", "Set [utilisation] prometheus_url, or have the site record gres/gpuutil in AccountingStorageTRES."
 }
 
 // genericClusterNames are ClusterName values that say nothing in a header.

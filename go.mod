@@ -1,8 +1,6 @@
 module github.com/nbharathik/slurm-dashboard
 
-go 1.26.0
-
-toolchain go1.26.8
+go 1.26.8
 
 require (
 	charm.land/bubbles/v2 v2.2.1

@@ -174,7 +174,7 @@ gently, and by default shows the exact command before any destructive action.`,
 
 	root.AddCommand(newVersionCmd(), newConfigCmd(a), newStatusCmd(a), newJobsCmd(a), newQueueCmd(a), newNodesCmd(a),
 		newPartitionsCmd(a), newGPUsCmd(a), newFreeCmd(a), newHistoryCmd(a), newDoctorCmd(a), newRecordCmd(a), newQuotaCmd(a),
-		newWhyCmd(a), newEffCmd(a), newLogsCmd(a), newUpdateCmd(a), newUsageCmd(a), newWaitCmd(a))
+		newWhyCmd(a), newEffCmd(a), newLogsCmd(a), newUpdateCmd(a), newUsageCmd(a), newUtilisationCmd(a), newWaitCmd(a))
 	return root
 }
 
@@ -183,7 +183,7 @@ func (a *app) setup(cmd *cobra.Command) error {
 	a.log = debuglog.Discard()
 	a.paths, a.pathsErr = config.ResolvePaths(a.env.Getenv)
 	if a.pathsErr != nil {
-		return nil
+		return a.startDemo() // the demo needs no paths, and must never fall back to the real cluster
 	}
 	log, closer, err := debuglog.Open(a.paths.CacheDir, a.debug)
 	a.log, a.closer = log, closer
@@ -240,7 +240,7 @@ func (a *app) logFS() logs.FS {
 // requirePaths reports why the XDG paths could not be resolved, if they
 // could not.
 func (a *app) requirePaths() error {
-	if a.pathsErr != nil && a.configFlag == "" {
+	if a.pathsErr != nil && a.configFlag == "" && a.env.Getenv("SDASH_CONFIG") == "" {
 		return a.pathsErr
 	}
 	return nil

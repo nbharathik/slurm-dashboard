@@ -3,9 +3,11 @@ package ui
 import (
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nbharathik/slurm-dashboard/internal/model"
 	"github.com/nbharathik/slurm-dashboard/internal/privatefile"
 )
 
@@ -57,8 +59,15 @@ func (a *App) welcome() {
 	saveState(a.opt.StateDir, a.state)
 	th := a.th
 	k := func(s string) string { return th.Key.Render(s) }
+	titles := make([]string, len(a.views))
+	for i, v := range a.views {
+		titles[i] = v.Title()
+		if v.Name() == model.TabQueue {
+			titles[i] += " (everyone)"
+		}
+	}
 	body := strings.Join([]string{
-		k("1-6") + "  Overview, Jobs, Queue (everyone), Nodes, Usage, Storage",
+		k("1-"+strconv.Itoa(len(a.views))) + "  " + strings.Join(titles, ", "),
 		k("/") + "    filter a table        " + k(":") + "  run a command (:help)",
 		k("?") + "    every key             " + k(",") + "  settings (refresh speed, theme, ...)",
 		"",

@@ -53,7 +53,7 @@ func (a *app) completeLookup(ctx context.Context, name string, argv ...string) [
 		if _, err := execx.LookPath(argv[0]); err != nil {
 			return nil
 		}
-		r = execx.NewReal(execx.Options{Logger: a.log})
+		r = execx.NewReal(execx.Options{Logger: a.log, BaseEnv: a.profileEnv()})
 	}
 	ctx, cancel := context.WithTimeout(ctx, completeTimeout)
 	defer cancel()

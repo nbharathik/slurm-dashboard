@@ -43,14 +43,19 @@ func TestQueueGPUTotalsMatchWhenFolded(t *testing.T) {
 		return nil
 	}
 	plain := func(s string) string { return strings.TrimSpace(ansi.Strip(s)) }
-	if got := plain(cells("arr:900")["gpus"]); got != "5" {
-		t.Errorf("folded array GPUs = %q, want 5", got)
+	// Running tasks hold 1 GPU; the 4 pending ones wait.
+	if got := plain(cells("arr:900")["gpus"]); got != "1" {
+		t.Errorf("folded array GPUs = %q, want 1 in use", got)
 	}
-	if got := plain(cells("arr:900")["res"]); got != "5 GPU 20 CPU" {
+	if got := plain(cells("arr:900")["res"]); got != "1 GPU 4 CPU" {
 		t.Errorf("folded array res = %q", got)
 	}
-	if got := plain(cells("grp:a")["res"]); got != "5 GPU 20 CPU" || plain(cells("grp:a")["name"]) != "5 jobs" {
-		t.Errorf("user a heading = %v", cells("grp:a"))
+	if got := plain(cells("arr:900")["reason"]); !strings.HasPrefix(got, "+4 waiting") {
+		t.Errorf("folded array where = %q", got)
+	}
+	h := cells("grp:a")
+	if got := plain(h["res"]); got != "1 GPU 4 CPU" || plain(h["name"]) != "5 jobs" || plain(h["reason"]) != "+4 GPU 16 CPU waiting" {
+		t.Errorf("user a heading = %v", h)
 	}
 	if got := plain(cells("901")["gpus"]); got != "8" {
 		t.Errorf("--gpus job = %q, want the allocated 8", got)
@@ -97,6 +102,32 @@ func TestCardFollowsRenamedPendingRange(t *testing.T) {
 	v.Refresh(ctx)
 	if v.detail {
 		t.Fatal("card stayed open after the array left")
+	}
+}
+
+// The card tells what one task asks for, what runs and what waits.
+func TestArrayLoadLines(t *testing.T) {
+	task := func(raw, spec string, s model.JobState) model.Job {
+		return model.Job{ID: model.JobID{Raw: raw, ArrayJobID: 815, TaskSpec: spec}, User: "a", State: s, CPUs: 8, GPUs: 1}
+	}
+	ctx := &Context{Store: &state.Store{User: "a"}, Config: config.Default(), Keys: keys.Default(), Theme: theme.New(theme.Dark, true, true, true)}
+	v := NewQueue(ctx)
+	v.jobs = []model.Job{task("815_1", "1", model.StateRunning), task("815_2", "2", model.StateRunning), task("815_[3-9]", "[3-9]", model.StatePending)}
+	got := ""
+	for _, l := range v.arrayLoadLines(ctx, v.jobs[0]) {
+		got += ansi.Strip(l) + "\n"
+	}
+	want := "Each task: 1 GPU, 8 CPUs\nIn use: 2 GPUs, 16 CPUs | Waiting: 7 GPUs, 56 CPUs\n"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	v.jobs = v.jobs[2:]
+	if got := v.arrayLoadLines(ctx, v.jobs[0]); len(got) != 2 || strings.Contains(ansi.Strip(got[1]), "In use") {
+		t.Errorf("all pending = %q", got)
+	}
+	v.jobs = v.jobs[:0]
+	if got := v.arrayLoadLines(ctx, task("815_1", "1", model.StateRunning)); got != nil {
+		t.Errorf("single task = %q", got)
 	}
 }
 

@@ -203,6 +203,28 @@ func TestRecordWithFakes(t *testing.T) {
 	}
 }
 
+// A recording keeps every config line sdash reads, and nothing else.
+func TestRecordKeepsSiteSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "clustername.txt")
+	cfg := "ClusterName = c\nSlurmctldHost = ctl01(10.0.0.1)\nPriorityFlags = NO_FAIR_TREE\n" +
+		"AccountingStorageTRES = cpu,gres/gpu,gres/gpuutil\nGresTypes = gpu\nAccountingStoragePass = secret\n"
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := keepLines(path, recordConfigLines()...); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	for _, want := range []string{"ClusterName", "PriorityFlags", "AccountingStorageTRES", "GresTypes"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("dropped %s:\n%s", want, got)
+		}
+	}
+	if strings.Contains(string(got), "ctl01") || strings.Contains(string(got), "secret") {
+		t.Errorf("kept other config:\n%s", got)
+	}
+}
+
 func TestRecordPreservesExistingDirectories(t *testing.T) {
 	for _, kind := range []string{"empty", "files", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
@@ -247,6 +269,15 @@ func TestRecordPreservesExistingDirectories(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnonymizerMapsBothClusterNames(t *testing.T) {
+	an := newAnonymizer("user1", "/home/user1")
+	an.cluster, an.slurmName = "My HPC", "realclus"
+	_, m := an.pairs()
+	if m.Cluster["My HPC"] == "" || m.Cluster["realclus"] == "" {
+		t.Errorf("cluster names: %v", m.Cluster)
 	}
 }
 

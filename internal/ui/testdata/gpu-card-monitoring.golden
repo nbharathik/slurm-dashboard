@@ -1,0 +1,45 @@
+  sdash │ 1 Overview !  2 Jobs  3 Queue  4 Nodes  5 Usage  6 Storage                                                                        birch · you · demo  
+───────────────────────━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                                                                
+  13 jobs · 4 running · 9 pending                                                               ╭─ 4101 train-h200 [esc] ────────────────────────────────────╮  
+    ID          NAME         STATE      ELAPSED/LIMIT  RESOURCES     WHERE                      │ ● RUNNING on h200-01 · elapsed 6h10m, limit 1d             │  
+  ───────────────────────────────────────────────────────────────────────────────────────────── │                                                            │  
+  ▶ 4101        train-h200   ● RUNNING  6h10m/1d       2 GPU 16 CPU  h200-01                    │ Time ████████░░░░░░░░░░░░░░░░░░░░░░ 26%  17h50m left       │  
+    4103        render       ● RUNNING  3h40m/4h       1 GPU 8 CPU   ws01                       │ Mem  ██▒▒░░░░░░░░░░░ 20G now, 30G peak of 128G             │  
+    4104        align        ● RUNNING  2h/12h         32 CPU        cpu02                      │ CPU  ███▒▒▒▒░░░░░░░░ 3.2 now, 7.5 peak of 16 cores         │  
+    4102        notebook     ● RUNNING  1h20m/8h       1 GPU 4 CPU   mig01                      │ GPU  2× H200 NVL  monitoring, 0s ago                       │  
+    4106        finetune-4x  ◌ PENDING  -/1d           4 GPU 32 CPU  #1/3 Resources             │ busy █████▒▒▒░░░░░░░ 30% now, 55% peak                     │  
+    4105_[1-8]  sweep        ◌ PENDING  -/4h           8 GPU 64 CPU  #2/3 Resources             │ VRAM ███▒░░░░░░░░░░░ 41.0 of 140 GiB peak                  │  
+                                                                                                │ each 0 ██░ 30G  1 ░░░ 0G  GPU 1 not used                   │  
+                                                                                                │ fits RTX PRO 6000 BW holds this peak; may start sooner     │  
+                                                                                                │ loading details…                                           │  
+                                                                                                │                                                            │  
+                                                                                                │ [ Cancel ] [ Requeue ] [ Shell ] [ Script ]                │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                │                                                            │  
+                                                                                                ╰────────────────────────────────────────────────────────────╯  
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  enter details · c cancel · l logs · , settings · ? help                                                                                       updated 0s ago  

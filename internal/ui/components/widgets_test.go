@@ -11,6 +11,25 @@ import (
 	"github.com/nbharathik/slurm-dashboard/internal/ui/theme"
 )
 
+func TestUseBar(t *testing.T) {
+	th := theme.New(theme.Dark, true, false, true)
+	for _, c := range []struct {
+		now, peak float64
+		want      string
+	}{
+		{0.25, 0.75, "##++++.."},
+		{0.5, -1, "####...."},
+		{0.01, -1, "#......."}, // anything above zero shows
+		{1.5, 2, "########"},
+		{-1, 0.5, "........"},
+		{0, 0, "........"},
+	} {
+		if got := ansi.Strip(UseBar(th, c.now, c.peak, 8, th.OK)); got != c.want {
+			t.Errorf("UseBar(%v, %v) = %q, want %q", c.now, c.peak, got, c.want)
+		}
+	}
+}
+
 func TestPanelExactSize(t *testing.T) {
 	for _, ascii := range []bool{false, true} {
 		th := theme.New(theme.Dark, true, false, ascii)

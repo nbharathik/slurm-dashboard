@@ -21,7 +21,7 @@ func TestQueueCountsArrayTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	if !strings.Contains(out, "you: 8 jobs, 88 CPUs, 11 GPUs") {
+	if !strings.Contains(out, "you: 8 jobs, waiting 88 CPUs, 11 GPUs") {
 		t.Errorf("heading:\n%s", out)
 	}
 	if !strings.Contains(out, "7 (7x1)") {

@@ -5,7 +5,6 @@
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
     ✗ 4031 train-h200: TIMEOUT                                                                                                    [open]    
     i Home: the shared filesystem is 91% full (no personal quota)                                                                 [open]    
-    i 4102 notebook uses 12% of its 4 CPUs after 1h25m: ask for less next time                                                    [open]    
     i Maintenance starts in 3d01h; jobs longer than 73h will wait                                                                 [open]    
                                                                                                                                             
   Cluster                                                                                                                           0s ago  
@@ -33,6 +32,7 @@
     Home       ██████████████████░░  58.6T used / 64T shared                                                                                
     Scratch    ████░░░░░░░░░░░░░░░░  2.1T used / 10T quota                                                                                  
     Fairshare  ██████████░░░░░░░░░░  0.48                                                                                                   
+                                                                                                                                            
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             

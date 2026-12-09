@@ -127,12 +127,27 @@ func (v *Jobs) queueGroupRow(ctx *Context, id, label string, jobs []model.Job, f
 	if folded {
 		marker = th.Sym.Collapsed
 	}
-	cpus, gpus, tasks := 0, 0, 0
+	cpus, gpus, tasks, waitCPUs, waitGPUs := 0, 0, 0, 0, 0
 	for _, j := range jobs {
-		cpus += j.TotalCPUs()
-		gpus += v.held(j).TotalGPUs()
 		tasks += j.ID.Tasks()
+		switch j.State {
+		case model.StateRunning, model.StateCompleting:
+			cpus += j.TotalCPUs()
+			gpus += v.held(j).TotalGPUs()
+		case model.StatePending:
+			waitCPUs += j.TotalCPUs()
+			waitGPUs += j.TotalGPUs()
+		}
 	}
+	// A group that only waits shows what it asks for; a mixed one what runs,
+	// then what waits.
+	where := ""
+	if cpus == 0 && gpus == 0 {
+		cpus, gpus = waitCPUs, waitGPUs
+	} else if waitCPUs > 0 || waitGPUs > 0 {
+		where = th.Muted.Render("+" + resText(waitCPUs, waitGPUs) + " waiting")
+	}
+	res := th.Bold.Render(resText(cpus, gpus))
 	count := plural(tasks, "job") // an array task is a job, as in the summary
 	head := th.Bold.Render(marker + " " + label)
 	if label == ctx.Store.User {
@@ -143,7 +158,7 @@ func (v *Jobs) queueGroupRow(ctx *Context, id, label string, jobs []model.Job, f
 	}
 	return components.Row{ID: id, Heading: true, Cells: map[string]string{
 		"id": head, "name": th.Muted.Render(count),
-		"res": th.Bold.Render(resText(cpus, gpus)),
+		"res": res, "reason": where,
 	}}
 }
 

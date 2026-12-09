@@ -22,7 +22,7 @@ func TestNoConflictsPerContext(t *testing.T) {
 	if c := conflicts(append(slices.Clone(global), queue...)...); len(c) > 0 {
 		t.Fatalf("queue context conflicts: %v", c)
 	}
-	usage := append(slices.Clone(table), m.RangePrev, m.RangeNext, m.Rerun, m.Stdout, m.Stderr, m.Script)
+	usage := append(slices.Clone(table), m.RangePrev, m.RangeNext, m.Rerun, m.Stdout, m.Stderr, m.Script, m.Group)
 	if c := conflicts(append(slices.Clone(global), usage...)...); len(c) > 0 {
 		t.Fatalf("usage context conflicts: %v", c)
 	}

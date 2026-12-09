@@ -3,23 +3,24 @@
                                                                                                                                                                 
   last 7 days  ([ ] changes) · 12 jobs                                                                                                                          
   Jobs     12 finished · 5 failed (42%), most often FAILED · CPU 284 h · GPU 29 h                                                                               
-  Idle     CPU 84 h of 152 h (56%) · memory ~242 GB-h unused · GPU 1.5 h of 11 h (14%)                                                                          
+  Idle     CPU jobs 56 h of 83 h (68%) · memory ~242 GB-h unused · GPU 2.7 h of 23 h (12%)                                                                      
   Limits   your GPUs in use 2 of 8 (25%) · your CPUs in use 28 of 192 (15%) · your running jobs 3 of 40 (8%) +4 more                                            
+  GPUs     H100 29 h 88% busy                                                                                                                                   
                                                                                                                                                                 
-    ID     NAME        STATE            ELAPSED   CPU%  MEM%  IDLE  END                                                                                         
+    ID     NAME        STATE            ELAPSED   CPU avg     RAM peak           GPU avg     VRAM peak         IDLE  END                                        
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
-  ▶ 809    preproc     ✗ OUT_OF_MEMORY  41m/1h     90%   99%     -  11:00                                                                                       
-    806    eval-bench  ✓ COMPLETED      38m/2h     83%   12%  0.7h  09:00                                                                                       
-    804    tokenize    ✓ COMPLETED      1h10m/8h   22%    9%   29h  07:00                                                                                       
-    799    train-lora  ✗ TIMEOUT        12h/12h    60%   70%     -  Sep 27                                                                                      
-    797    eval-bench  ✓ COMPLETED      35m/2h     80%   30%  0.8h  Sep 27                                                                                      
-    794    plot        ✓ COMPLETED      3m/1h      95%   22%     0  Sep 27                                                                                      
-    792    debug       ⊘ CANCELLED      14m/1h     10%    5%     -  Sep 26                                                                                      
-    788    convert     ✗ FAILED 127     2s/1h       0%     -     -  Sep 26                                                                                      
-    785    train-lora  ✓ COMPLETED      9h20m/1d   62%   68%   29h  Sep 25                                                                                      
-    781    segfaulty   ✗ FAILED         5m/1h       0%   40%     -  Sep 24                                                                                      
-    776    tokenize    ✓ COMPLETED      1h05m/8h   25%   10%   26h  Sep 23                                                                                      
-    770    preempt-me  ⊘ PREEMPTED      3h/12h     50%   50%     -  Sep 22                                                                                      
+  ▶ 809    preproc     ✗ OUT_OF_MEMORY  41m/1h    █████░ 90%  ██████ 32 of 32G   -           -                 1.1h  11:00                                      
+    806    eval-bench  ✓ COMPLETED      38m/2h    █████░ 83%  █░░░░░ 1.9 of 16G  ███░░░ 50%  ███░░░ 34 of 80G  0.3h  09:00                                      
+    804    tokenize    ✓ COMPLETED      1h10m/8h  █░░░░░ 22%  █░░░░░ 5.8 of 64G  -           -                  29h  07:00                                      
+    799    train-lora  ✗ TIMEOUT        12h/12h   ████░░ 60%  ████░░ 22 of 32G   █████░ 90%  █████░ 62 of 80G  1.2h  Sep 27                                     
+    797    eval-bench  ✓ COMPLETED      35m/2h    █████░ 80%  ██░░░░ 4.8 of 16G  ███░░░ 45%  ██░░░░ 31 of 80G  0.3h  Sep 27                                     
+    794    plot        ✓ COMPLETED      3m/1h     ██████ 95%  █░░░░░ 0.9 of 4G   -           -                    0  Sep 27                                     
+    792    debug       ⊘ CANCELLED      14m/1h    █░░░░░ 10%  █░░░░░ 0.8 of 16G  -           -                    -  Sep 26                                     
+    788    convert     ✗ FAILED 127     2s/1h     ░░░░░░ 0%   -                  -           -                    -  Sep 26                                     
+    785    train-lora  ✓ COMPLETED      9h20m/1d  ████░░ 62%  ████░░ 22 of 32G   █████░ 91%  █████░ 62 of 80G  0.8h  Sep 25                                     
+    781    segfaulty   ✗ FAILED         5m/1h     ░░░░░░ 0%   ██░░░░ 1.6 of 4G   -           -                    -  Sep 24                                     
+    776    tokenize    ✓ COMPLETED      1h05m/8h  ██░░░░ 25%  █░░░░░ 6.4 of 64G  -           -                  26h  Sep 23                                     
+    770    preempt-me  ⊘ PREEMPTED      3h/12h    ███░░░ 50%  ███░░░ 16 of 32G   -           -                    -  Sep 22                                     
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
@@ -39,7 +40,6 @@
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-                                                                                                                                                                
-                                                                                                                                                                
+    the header names each figure: avg over the run, peak its highest · Slurm keeps only the CPU avg and RAM peak · grey: not waste                              
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   enter details · [ shorter range · ] longer range · , settings · ? help                                                                        updated 0s ago  

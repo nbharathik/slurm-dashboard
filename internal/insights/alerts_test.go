@@ -217,10 +217,25 @@ func TestIdleJobs(t *testing.T) {
 
 	gpu := running("3", time.Hour, 4, 16*1024, 2)
 	st := stat(gpu, 0.9, 8000)
-	st.GPUUtil, st.HasGPUUtil = 0.07, true
+	st.GPUUtil, st.HasGPUUtil = 0.14, true // summed over its 2 GPUs
 	got = idleJobs(in(gpu, st))
 	if len(got) != 1 || !strings.Contains(got[0].Message, "its GPU only 7% of the time") {
 		t.Errorf("idle GPU: %+v", got)
+	}
+
+	// With monitoring figures, the GPU alerts speak for the GPUs: no second alert.
+	both := in(gpu, st)
+	both.GPU = map[string]model.GPUUse{"3": {Util: 0.05, UtilPeak: 0.07, MemMB: 1024, MemPeakMB: 1024}}
+	if got := idleJobs(both); len(got) != 0 {
+		t.Errorf("idle GPU said twice: %+v", got)
+	}
+
+	// A GPU job is judged by its GPUs: few busy CPUs is normal there.
+	gpuBusy := running("9", time.Hour, 16, 16*1024, 1)
+	st = stat(gpuBusy, 0.02, 8000)
+	st.GPUUtil, st.HasGPUUtil = 0.9, true
+	if got := idleJobs(in(gpuBusy, st)); len(got) != 0 {
+		t.Errorf("busy GPU job flagged for its CPUs: %+v", got)
 	}
 
 	// Nothing to say: busy enough, too new, one CPU, no GPU figure, an array

@@ -184,11 +184,49 @@ type JobStat struct {
 	AveCPU   time.Duration
 	// TotalCPU is the CPU time so far: per-step average times tasks, summed.
 	TotalCPU time.Duration
-	// GPUUtil is GPU utilisation (0..1) when the site records gres/gpuutil (see HasGPUUtil).
+	// GPUUtil is GPU utilisation summed over the job's GPUs (1 per busy GPU)
+	// when the site records gres/gpuutil (see HasGPUUtil).
 	GPUUtil    float64
 	HasGPUUtil bool
-	At         time.Time
+	// GPUMemMB is GPU memory in use when the site records gres/gpumem.
+	GPUMemMB int64
+	At       time.Time
 }
+
+// GPUUse is what a job does with its GPUs, from monitoring or accounting.
+// For a running job the values are now and peak so far, for a finished
+// job average and peak. Fields are -1 when unknown.
+type GPUUse struct {
+	Util, UtilPeak   float64 // 0..1, averaged over the job's GPUs
+	MemMB, MemPeakMB int64   // GPU memory of one GPU: the busiest one, or the mean with MemSplit
+	// MemSplit marks memory from a total over the job's GPUs split evenly.
+	MemSplit bool
+	// Cores and RAMMB are the job's busy CPU cores and host memory, from
+	// monitoring: now (running) or average (finished), with their peaks.
+	Cores, CoresPeak float64
+	RAMMB, RAMPeakMB int64
+	// Unused is a job that ran a while without touching GPU memory.
+	Unused bool
+	// GPUs is each GPU now, in node and index order (running jobs, from monitoring).
+	GPUs []GPUSample `json:",omitempty"`
+	At   time.Time
+}
+
+// GPUSample is one GPU of a job now: busy share and memory.
+type GPUSample struct {
+	Node  string
+	Index string
+	Util  float64 // -1 when unknown
+	MemMB int64   // -1 when unknown
+}
+
+// UnknownGPUUse has every value unknown.
+func UnknownGPUUse() GPUUse {
+	return GPUUse{Util: -1, UtilPeak: -1, MemMB: -1, MemPeakMB: -1, Cores: -1, CoresPeak: -1, RAMMB: -1, RAMPeakMB: -1}
+}
+
+// HasHost reports whether monitoring measured the job's CPU or memory.
+func (u GPUUse) HasHost() bool { return u.Cores >= 0 || u.RAMMB >= 0 }
 
 // RunningJob is a running job of any user, from the cluster-wide query.
 type RunningJob struct {
@@ -314,11 +352,14 @@ type HistoryJob struct {
 	PeakMemMB      int64 // estimated, from steps
 	GPUs           int
 	GPUType        string // raw GPU type(s) from the allocation, "" when untyped
-	Nodes          int
-	NodeList       []string
-	WorkDir        string
-	Eff            Efficiency
-	Steps          []JobStep `json:",omitempty"` // batch, 0, 1, ... (not extern), at most MaxSteps
+	// GPUMemMB is the peak GPU memory when the site records gres/gpumem.
+	GPUMemMB int64  `json:",omitempty"`
+	RawID    string `json:",omitempty"` // the internal job ID when it differs from ID.Raw (array tasks)
+	Nodes    int
+	NodeList []string
+	WorkDir  string
+	Eff      Efficiency
+	Steps    []JobStep `json:",omitempty"` // batch, 0, 1, ... (not extern), at most MaxSteps
 }
 
 // Efficiency describes how well a finished job used what it asked for.
@@ -509,6 +550,14 @@ func (h *HistoryJob) ComputeEfficiency(gpuUtil float64) {
 		h.Eff.Time = elapsed / h.TimeLimit.Seconds()
 	}
 	h.Eff.GPUHours = float64(h.GPUs) * elapsed / 3600
+}
+
+// InternalID is the job's own number, which monitoring labels it with.
+func (h HistoryJob) InternalID() string {
+	if h.RawID != "" {
+		return h.RawID
+	}
+	return h.ID.Raw
 }
 
 // OwnedBy fails closed when either identity is unknown.

@@ -248,6 +248,18 @@ func (s *Sources) Sdiag(ctx context.Context) (model.SchedStats, error) {
 	return st, nil
 }
 
+// ArrayOwn returns the own job number of each running array task, by the
+// ID the jobs query prints for it.
+func (s *Sources) ArrayOwn(ctx context.Context) (map[string]string, error) {
+	out, err := s.run(execx.WithSqueezedSpaces(ctx), "arrayown", s.Cmd.ArrayOwn())
+	if err != nil {
+		return nil, err
+	}
+	ids, warns := parse.ArrayOwn(out)
+	s.noteWarnings("arrayown", warns)
+	return ids, nil
+}
+
 // QueueRank returns pending jobs in the partitions.
 func (s *Sources) QueueRank(ctx context.Context, partitions []string) ([]parse.PendingJob, error) {
 	if len(partitions) == 0 {

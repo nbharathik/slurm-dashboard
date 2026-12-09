@@ -3,6 +3,7 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,28 @@ func TestExportAndNodeJump(t *testing.T) {
 	drive(a, cmd, 0)
 	if a.views[a.tab].Name() != model.TabNodes || !strings.Contains(screen(a), "gpu01") {
 		t.Errorf(":node did not open gpu01:\n%s", screen(a))
+	}
+}
+
+// The Usage export holds plain values, the same at any width: no bars.
+func TestUsageExportPlain(t *testing.T) {
+	f := newFixture(t, 0)
+	export := func(w int) [][]string {
+		a := f.app(t, w, 40, false)
+		press(a, "esc", "5")
+		_, rows := a.views[a.tab].(views.Exporter).ExportTable()
+		return rows
+	}
+	narrow, wide := export(100), export(180)
+	if len(wide) == 0 || !reflect.DeepEqual(narrow, wide) {
+		t.Fatalf("export differs with width:\n%q\n%q", narrow, wide)
+	}
+	for _, r := range wide {
+		for _, c := range r {
+			if strings.ContainsAny(c, "█▓░▏▕#") {
+				t.Errorf("bar glyphs in exported cell %q", c)
+			}
+		}
 	}
 }
 

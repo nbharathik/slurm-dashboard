@@ -48,7 +48,8 @@ as 'sdash history' and needs Slurm accounting.`,
 			}
 			st.History.Data, err = rt.sources.History(ctx, days)
 			st.History.Has = rt.fail("history", err)
-			sum := insights.Summarise(st.History.Data.Jobs, days, st.UID)
+			jobs := a.withMonitoring(ctx, rt, st.History.Data.Jobs)
+			sum := insights.Summarise(jobs, days, st.UID)
 			acct := insights.BuildAccount(readAccount(ctx, rt))
 			doc := report.Usage(report.NewHeader(st, a.clock()), sum, acct, rt.cfg.GPUNames)
 			if asJSON {
@@ -145,22 +146,22 @@ func renderUsage(w io.Writer, doc report.UsageDoc) error {
 	}
 
 	wst := doc.Waste
-	b.WriteString("\nWasted    (completed jobs only)\n")
+	b.WriteString("\nWasted    (jobs that completed or ran 30 minutes)\n")
 	if wst.CPUJobs > 0 {
-		fmt.Fprintf(&b, "          CPU idle %s of the %s held (%s, %d jobs)\n", insights.FormatHours(wst.IdleCPUHours), insights.FormatHours(wst.CPUHeldHours), insights.Percent(wst.IdleCPUHours, wst.CPUHeldHours), wst.CPUJobs)
+		fmt.Fprintf(&b, "          CPU idle %s of the %s held by jobs without GPUs (%s, %d jobs)\n", insights.FormatHours(wst.IdleCPUHours), insights.FormatHours(wst.CPUHeldHours), insights.Percent(wst.IdleCPUHours, wst.CPUHeldHours), wst.CPUJobs)
 	}
 	if wst.MemJobs > 0 {
-		fmt.Fprintf(&b, "          memory unused about %.0f GB-hours, from estimated peaks (%d jobs)\n", wst.IdleMemGBh, wst.MemJobs)
+		fmt.Fprintf(&b, "          memory unused about %.0f GB-hours, from estimated peaks (%d completed jobs)\n", wst.IdleMemGBh, wst.MemJobs)
 	}
 	switch {
 	case wst.IdleGPUHours != nil:
 		fmt.Fprintf(&b, "          GPU idle %s of the %s held (%s, %d jobs)\n", insights.FormatHours(*wst.IdleGPUHours), insights.FormatHours(wst.GPUHeldHours), insights.Percent(*wst.IdleGPUHours, wst.GPUHeldHours), wst.GPUJobs)
 	case doc.GPUHours > 0:
-		b.WriteString("          GPU use is not recorded by this cluster (no gres/gpuutil)\n")
+		b.WriteString("          GPU use is not recorded by this cluster (no gres/gpuutil, no [utilisation] monitoring)\n")
 	}
 
 	if len(doc.Worst) > 0 {
-		b.WriteString("\nLeast efficient completed jobs\n")
+		b.WriteString("\nLeast efficient jobs\n")
 		tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 		_, _ = fmt.Fprintln(tw, "  ID\tNAME\tIDLE CPU\tIDLE GPU\tSUGGESTION")
 		for _, x := range doc.Worst {
